@@ -1,0 +1,16 @@
+{
+  "controllers": [
+    {"id": "coarse", "driver": "KinesisMotor", "serial": "00000000", "is_rack_system": false, "channels": [1]},
+    {"id": "intermediate", "driver": "KinesisPiezoMotor", "serial": "00000000", "is_rack_system": false, "channels": [1]},
+    {"id": "fine_xyz", "driver": "KinesisPiezoController", "serial": "00000000", "is_rack_system": true, "channels": [1, 2, 3]},
+    {"id": "photodiode", "driver": "KinesisQuadDetector", "serial": "00000000", "detector_writes": false}
+  ],
+  "axes": [
+    {"id": "coarse_z", "controller": "coarse", "channel": 1, "unit": "steps", "minimum": 0, "maximum": 1, "max_increment": 1, "writable": false},
+    {"id": "intermediate_z", "controller": "intermediate", "channel": 1, "unit": "steps", "minimum": 0, "maximum": 1, "max_increment": 1, "writable": false},
+    {"id": "fine_x", "controller": "fine_xyz", "channel": 1, "unit": "V", "minimum": 0, "maximum": 1, "max_increment": 0.01, "writable": false},
+    {"id": "fine_y", "controller": "fine_xyz", "channel": 2, "unit": "V", "minimum": 0, "maximum": 1, "max_increment": 0.01, "writable": false},
+    {"id": "fine_z", "controller": "fine_xyz", "channel": 3, "unit": "V", "minimum": 0, "maximum": 1, "max_increment": 0.01, "writable": false}
+  ],
+  "motion_timeout_s": 10
+}

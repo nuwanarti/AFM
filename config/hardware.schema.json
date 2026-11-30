@@ -1,0 +1,308 @@
+{
+  "$defs": {
+    "AcquisitionCalibration": {
+      "additionalProperties": false,
+      "description": "Explicit physical acquisition settings; no defaults constitute measured calibration.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "manual_clearance_verified": {
+          "default": false,
+          "title": "Manual Clearance Verified",
+          "type": "boolean"
+        },
+        "software_force_control_verified": {
+          "default": false,
+          "title": "Software Force Control Verified",
+          "type": "boolean"
+        },
+        "x": {
+          "$ref": "#/$defs/AxisCalibration"
+        },
+        "y": {
+          "$ref": "#/$defs/AxisCalibration"
+        },
+        "z": {
+          "$ref": "#/$defs/AxisCalibration"
+        },
+        "detector": {
+          "title": "Detector",
+          "type": "string"
+        },
+        "normal_zero_v": {
+          "title": "Normal Zero V",
+          "type": "number"
+        },
+        "normal_nm_per_v": {
+          "exclusiveMinimum": 0.0,
+          "title": "Normal Nm Per V",
+          "type": "number"
+        },
+        "normal_sign": {
+          "default": 1,
+          "enum": [
+            -1,
+            1
+          ],
+          "title": "Normal Sign",
+          "type": "integer"
+        },
+        "spring_constant_n_m": {
+          "exclusiveMinimum": 0.0,
+          "title": "Spring Constant N M",
+          "type": "number"
+        },
+        "lateral_zero_v": {
+          "default": 0,
+          "title": "Lateral Zero V",
+          "type": "number"
+        },
+        "lateral_sign": {
+          "default": 1,
+          "enum": [
+            -1,
+            1
+          ],
+          "title": "Lateral Sign",
+          "type": "integer"
+        },
+        "lateral_nn_per_v": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lateral Nn Per V"
+        },
+        "retract_nm": {
+          "default": -320,
+          "maximum": 500.0,
+          "minimum": -900.0,
+          "title": "Retract Nm",
+          "type": "number"
+        },
+        "minimum_sum_v": {
+          "default": 0.2,
+          "exclusiveMinimum": 0.0,
+          "title": "Minimum Sum V",
+          "type": "number"
+        },
+        "contact_threshold_nn": {
+          "default": 0.05,
+          "exclusiveMinimum": 0.0,
+          "title": "Contact Threshold Nn",
+          "type": "number"
+        },
+        "settle_s": {
+          "default": 0.02,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Settle S",
+          "type": "number"
+        },
+        "stage_voltage_limit_v": {
+          "default": 75,
+          "exclusiveMinimum": 0.0,
+          "maximum": 75.0,
+          "title": "Stage Voltage Limit V",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "z",
+        "detector",
+        "normal_zero_v",
+        "normal_nm_per_v",
+        "spring_constant_n_m"
+      ],
+      "title": "AcquisitionCalibration",
+      "type": "object"
+    },
+    "AxisCalibration": {
+      "additionalProperties": false,
+      "description": "Map a calibrated coordinate in nm to one native controller channel.",
+      "properties": {
+        "axis": {
+          "title": "Axis",
+          "type": "string"
+        },
+        "nm_per_unit": {
+          "title": "Nm Per Unit",
+          "type": "number"
+        },
+        "zero_native": {
+          "title": "Zero Native",
+          "type": "number"
+        }
+      },
+      "required": [
+        "axis",
+        "nm_per_unit",
+        "zero_native"
+      ],
+      "title": "AxisCalibration",
+      "type": "object"
+    },
+    "AxisConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "controller": {
+          "title": "Controller",
+          "type": "string"
+        },
+        "channel": {
+          "default": 1,
+          "maximum": 4,
+          "minimum": 1,
+          "title": "Channel",
+          "type": "integer"
+        },
+        "unit": {
+          "enum": [
+            "steps",
+            "V"
+          ],
+          "title": "Unit",
+          "type": "string"
+        },
+        "minimum": {
+          "title": "Minimum",
+          "type": "number"
+        },
+        "maximum": {
+          "title": "Maximum",
+          "type": "number"
+        },
+        "max_increment": {
+          "exclusiveMinimum": 0.0,
+          "title": "Max Increment",
+          "type": "number"
+        },
+        "writable": {
+          "default": false,
+          "title": "Writable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "controller",
+        "unit",
+        "minimum",
+        "maximum",
+        "max_increment"
+      ],
+      "title": "AxisConfig",
+      "type": "object"
+    },
+    "ControllerConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "driver": {
+          "enum": [
+            "KinesisMotor",
+            "KinesisPiezoMotor",
+            "KinesisPiezoController",
+            "KinesisQuadDetector"
+          ],
+          "title": "Driver",
+          "type": "string"
+        },
+        "serial": {
+          "pattern": "^[0-9]{8}$",
+          "title": "Serial",
+          "type": "string"
+        },
+        "is_rack_system": {
+          "default": false,
+          "title": "Is Rack System",
+          "type": "boolean"
+        },
+        "channels": {
+          "default": [
+            1
+          ],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Channels",
+          "type": "array"
+        },
+        "detector_writes": {
+          "default": false,
+          "title": "Detector Writes",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "driver",
+        "serial"
+      ],
+      "title": "ControllerConfig",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "controllers": {
+      "items": {
+        "$ref": "#/$defs/ControllerConfig"
+      },
+      "minItems": 1,
+      "title": "Controllers",
+      "type": "array"
+    },
+    "axes": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/AxisConfig"
+      },
+      "title": "Axes",
+      "type": "array"
+    },
+    "motion_timeout_s": {
+      "default": 10,
+      "maximum": 120.0,
+      "minimum": 0.1,
+      "title": "Motion Timeout S",
+      "type": "number"
+    },
+    "acquisition": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AcquisitionCalibration"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "controllers"
+  ],
+  "title": "HardwareProfile",
+  "type": "object"
+}

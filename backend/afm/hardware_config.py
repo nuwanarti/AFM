@@ -1,0 +1,165 @@
+"""Explicit controller/channel mapping. Device steps are never assumed to be nm."""
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class HardwareModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, frozen=True)
+
+
+class ControllerConfig(HardwareModel):
+    id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
+    driver: Literal["KinesisMotor", "KinesisPiezoMotor", "KinesisPiezoController", "KinesisQuadDetector"]
+    serial: str = Field(pattern=r"^[0-9]{8}$")
+    is_rack_system: bool = False
+    channels: tuple[int, ...] = (1,)
+    detector_writes: bool = False
+
+    @model_validator(mode="after")
+    def valid_controller(self):
+        """Reject placeholder serials, invalid/duplicate channels, detector rack arguments
+        unsupported by PyLabLib, or detector-write flags on a motor. Return the
+        validated immutable controller configuration before any USB library is loaded.
+        """
+        if self.serial == "00000000":
+            raise ValueError("Replace the placeholder serial number before enabling hardware.")
+        if not self.channels or len(set(self.channels)) != len(self.channels) or any(c < 1 or c > 4 for c in self.channels):
+            raise ValueError("Controller channels must be distinct integers from 1 to 4.")
+        if self.driver == "KinesisQuadDetector" and (self.is_rack_system or self.channels != (1,)):
+            raise ValueError("KinesisQuadDetector does not accept rack/channel constructor arguments.")
+        if self.detector_writes and self.driver != "KinesisQuadDetector":
+            raise ValueError("detector_writes applies only to a quadrant detector.")
+        return self
+
+
+class AxisConfig(HardwareModel):
+    id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
+    controller: str
+    channel: int = Field(default=1, ge=1, le=4)
+    unit: Literal["steps", "V"]
+    minimum: float
+    maximum: float
+    max_increment: float = Field(gt=0)
+    writable: bool = False
+
+    @model_validator(mode="after")
+    def valid_bounds(self):
+        """Require ordered travel bounds, integer step envelopes for motor axes, and
+        voltage limits within 0 to 150 V. Return this axis configuration; limits remain
+        native controller units and imply no nanometre calibration.
+        """
+        if self.minimum >= self.maximum:
+            raise ValueError("Axis minimum must be below maximum.")
+        if self.unit == "steps" and any(v != int(v) for v in (self.minimum, self.maximum, self.max_increment)):
+            raise ValueError("Step limits and increments must be whole numbers.")
+        if self.unit == "V" and not (0 <= self.minimum < self.maximum <= 150):
+            raise ValueError("Piezo voltage limits must be within 0 to 150 V.")
+        return self
+
+
+class HardwareProfile(HardwareModel):
+    controllers: tuple[ControllerConfig, ...] = Field(min_length=1)
+    axes: tuple[AxisConfig, ...] = ()
+    motion_timeout_s: float = Field(default=10, ge=0.1, le=120)
+    acquisition: "AcquisitionCalibration | None" = None
+
+    @model_validator(mode="after")
+    def valid_mapping(self):
+        """Validate the complete controller-to-axis graph. Require unique controller
+        IDs/serials and axis IDs, existing channels, the correct unit for each driver,
+        and one logical axis per physical channel. Shared controllers use multiple axis
+        channels instead of duplicate USB connections.
+        """
+        devices = {c.id: c for c in self.controllers}
+        if len(devices) != len(self.controllers) or len({c.serial for c in self.controllers}) != len(self.controllers):
+            raise ValueError("Each physical serial must have one controller entry; share it using axis channels.")
+        if len({a.id for a in self.axes}) != len(self.axes):
+            raise ValueError("Axis IDs must be unique.")
+        seen = set()
+        for axis in self.axes:
+            controller = devices.get(axis.controller)
+            if controller is None or axis.channel not in controller.channels:
+                raise ValueError(f"Axis {axis.id} references an unknown controller/channel.")
+            expected = "V" if controller.driver == "KinesisPiezoController" else "steps"
+            if controller.driver == "KinesisQuadDetector" or axis.unit != expected:
+                raise ValueError(f"Axis {axis.id}: use {expected} for {controller.driver}; a detector is not an axis.")
+            key = (axis.controller, axis.channel)
+            if key in seen:
+                raise ValueError("A controller channel can belong to only one logical axis.")
+            seen.add(key)
+        if self.acquisition is not None:
+            calibration = self.acquisition
+            by_axis = {a.id: a for a in self.axes}
+            mapped = (calibration.x, calibration.y, calibration.z)
+            if len({a.axis for a in mapped}) != 3:
+                raise ValueError("Acquisition XYZ must map to three distinct axes.")
+            for item in mapped:
+                axis = by_axis.get(item.axis)
+                if axis is None or not axis.writable:
+                    raise ValueError("Every acquisition axis must exist and be explicitly writable.")
+                if axis.unit == "V" and axis.maximum > calibration.stage_voltage_limit_v:
+                    raise ValueError("Acquisition voltage envelope exceeds the configured stage limit (at most 75 V).")
+                if not axis.minimum <= item.zero_native <= axis.maximum:
+                    raise ValueError("Calibrated coordinate origin is outside the native envelope.")
+            detector = devices.get(calibration.detector)
+            if detector is None or detector.driver != "KinesisQuadDetector":
+                raise ValueError("Acquisition requires a configured KinesisQuadDetector.")
+        return self
+
+
+class RelativeMove(HardwareModel):
+    distance_steps: int = Field(strict=True, ge=-2147483647, le=2147483647)
+
+
+class VoltageCommand(HardwareModel):
+    voltage_v: float = Field(ge=0, le=150)
+
+
+class DetectorPID(HardwareModel):
+    p: float = Field(ge=0, le=1)
+    i: float = Field(ge=0, le=1)
+    d: float = Field(ge=0, le=1)
+
+
+class DetectorMode(HardwareModel):
+    mode: Literal["monitor", "open_loop", "closed_loop", "auto_loop"]
+
+class AxisCalibration(HardwareModel):
+    """Map a calibrated coordinate in nm to one native controller channel."""
+    axis: str
+    nm_per_unit: float
+    zero_native: float
+
+    @model_validator(mode="after")
+    def nonzero_scale(self):
+        """Reject an undefined coordinate conversion, including an unknown direction."""
+        if self.nm_per_unit == 0:
+            raise ValueError("Axis calibration nm_per_unit must be nonzero and signed for the installed direction.")
+        return self
+
+
+class AcquisitionCalibration(HardwareModel):
+    """Explicit physical acquisition settings; no defaults constitute measured calibration."""
+    enabled: bool = False
+    manual_clearance_verified: bool = False
+    software_force_control_verified: bool = False
+    x: AxisCalibration
+    y: AxisCalibration
+    z: AxisCalibration
+    detector: str
+    normal_zero_v: float
+    normal_nm_per_v: float = Field(gt=0)
+    normal_sign: Literal[-1, 1] = 1
+    spring_constant_n_m: float = Field(gt=0)
+    lateral_zero_v: float = 0
+    lateral_sign: Literal[-1, 1] = 1
+    lateral_nn_per_v: float | None = Field(default=None, gt=0)
+    retract_nm: float = Field(default=-320, ge=-900, le=500)
+    minimum_sum_v: float = Field(default=0.2, gt=0)
+    contact_threshold_nn: float = Field(default=0.05, gt=0)
+    settle_s: float = Field(default=0.02, ge=0, le=1)
+    stage_voltage_limit_v: float = Field(default=75, gt=0, le=75)
+
+
+HardwareProfile.model_rebuild()

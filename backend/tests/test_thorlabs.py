@@ -1,0 +1,468 @@
+"""Command/reply contract tests; no USB discovery or physical device is used."""
+from collections import namedtuple
+from copy import deepcopy
+import inspect
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+import pytest
+from pydantic import ValidationError
+
+from afm.api import create_app
+from afm.hardware_config import HardwareProfile
+from afm.instruments import InstrumentFault
+from afm.thorlabs import ThorlabsCommunication
+
+
+PROFILE = {
+    'controllers': [
+        {'id':'coarse', 'driver':'KinesisMotor', 'serial':'27000001'},
+        {'id':'inertial', 'driver':'KinesisPiezoMotor', 'serial':'65000001', 'channels':[1,2]},
+        {'id':'fine', 'driver':'KinesisPiezoController', 'serial':'71000001', 'is_rack_system':True, 'channels':[1,2,3]},
+        {'id':'detector', 'driver':'KinesisQuadDetector', 'serial':'89000001', 'detector_writes':True},
+    ],
+    'axes': [
+        {'id':'coarse_z', 'controller':'coarse', 'unit':'steps', 'minimum':-100, 'maximum':100, 'max_increment':10, 'writable':True},
+        {'id':'intermediate_z', 'controller':'inertial', 'channel':2, 'unit':'steps', 'minimum':-100, 'maximum':100, 'max_increment':5, 'writable':True},
+        {'id':'fine_x', 'controller':'fine', 'channel':1, 'unit':'V', 'minimum':0, 'maximum':20, 'max_increment':1, 'writable':True},
+        {'id':'fine_z', 'controller':'fine', 'channel':3, 'unit':'V', 'minimum':0, 'maximum':20, 'max_increment':1, 'writable':False},
+    ],
+    'motion_timeout_s':0.5,
+}
+
+
+class FakeDevice:
+    def __init__(self, kind, serial, **kwargs):
+        """Initialize an in-memory controller double with channel counters, recorded
+        commands and injectable read/wait failures. No USB transport exists in this
+        object.
+        """
+        self.kind, self.serial, self.kwargs = kind, serial, kwargs
+        self.calls, self.closed = [], False
+        self.positions = {1:0, 2:0, 3:0}
+        self.status = ['enabled']
+        self.fail_read = False
+        self.fail_wait = False
+        self.sources = ['software']
+        self.enabled_channels = [1,2]
+
+    def get_device_info(self):
+        """Return a fake identity record so connection tests can exercise the driver
+        identity-read stage.
+        """
+        return {'serial':self.serial}
+
+    def set_supported_channels(self, channels):
+        """Record channel registration requested by the adapter for a standard Kinesis
+        motor.
+        """
+        self.calls.append(('channels',channels))
+
+    def get_all_channels(self):
+        """Advertise four fake piezo-motor channels so the adapter can validate configured
+        channel routing.
+        """
+        return [1,2,3,4]
+
+    def get_position(self, channel=None, **kwargs):
+        """Return the chosen fake channel counter, enforce driver-specific scaling
+        arguments, or raise an injected USB timeout.
+        """
+        if self.fail_read:
+            raise TimeoutError('USB timeout')
+        if self.kind == 'KinesisPiezoMotor':
+            assert 'scale' not in kwargs
+        else:
+            assert kwargs == {'scale':False}
+        return self.positions[channel]
+
+    def get_status(self, channel=None):
+        """Return controllable status flags used to test limits, active motion and enabled-
+        output guards.
+        """
+        return self.status
+
+    def get_enabled_channels(self):
+        """Return the enabled fake inertial channels so tests can reject implicit channel
+        enabling.
+        """
+        return self.enabled_channels
+
+    def move_by(self, distance, channel=None, **kwargs):
+        """Validate motor-versus-piezo keyword routing, record the command and update only
+        the requested in-memory channel counter.
+        """
+        assert kwargs == ({'auto_enable':False} if self.kind == 'KinesisPiezoMotor' else {'scale':False})
+        self.calls.append(('move_by',distance,channel,kwargs))
+        self.positions[channel] += distance
+
+    def wait_move(self, channel=None, timeout=None):
+        """Record the channel/timeout passed to the movement wait and optionally raise a
+        simulated timeout.
+        """
+        self.calls.append(('wait_move',channel,timeout))
+        if self.fail_wait:
+            raise TimeoutError('move timeout')
+
+    def stop(self, channel=None, sync=True):
+        """Verify the adapter requests a nonblocking stop and record the targeted channel
+        for fault-cleanup assertions.
+        """
+        assert sync is False
+        self.calls.append(('stop',channel))
+
+    def get_output_voltage(self, units='V', channel=None):
+        """Return a fake channel voltage and require explicit volt units, without
+        converting it to physical position.
+        """
+        assert units == 'V'
+        return self.positions[channel]
+
+    def set_output_voltage(self, voltage, units='V', channel=None):
+        """Record a fake voltage command and update that channel for readback assertions.
+        """
+        self.calls.append(('voltage',voltage,channel))
+        self.positions[channel] = voltage
+
+    def get_voltage_range(self, channel=None):
+        """Return a fixed 75 V controller range used to test adapter voltage validation.
+        """
+        return 75
+
+    def get_voltage_source(self, channel=None):
+        """Return configurable voltage-source flags so tests can reject mixed
+        software/external input.
+        """
+        return self.sources
+
+    def get_readings(self):
+        """Return named fake quadrant-detector voltages, including sum, to test signal-name
+        preservation.
+        """
+        return namedtuple('Readings','xdiff ydiff sum xpos ypos')(0.1,0.2,2.5,0,0)
+
+    def get_operation_mode(self):
+        """Return monitor mode as the initial fake detector state.
+        """
+        return 'monitor'
+
+    def get_pid_parameters(self):
+        """Return normalized fake p/i/d gains as a named tuple for JSON conversion.
+        """
+        return namedtuple('PID','p i d')(0.1,0.2,0.3)
+
+    def set_pid_parameters(self, **kwargs):
+        """Record normalized PID settings sent to the fake detector.
+        """
+        self.calls.append(('pid',kwargs))
+
+    def set_operation_mode(self, mode):
+        """Record an explicitly requested fake detector operation mode.
+        """
+        self.calls.append(('mode',mode))
+
+    def close(self):
+        """Mark the fake device closed so rollback, disconnect and shutdown cleanup can be
+        asserted.
+        """
+        self.closed = True
+
+
+class FakeThorlabs:
+    def __init__(self):
+        """Build fake constructors matching the four PyLabLib driver names and track every
+        opened fake controller.
+        """
+        self.devices = {}
+        self.constructors = []
+        self.fail_kind = None
+        for kind in ('KinesisMotor','KinesisPiezoMotor','KinesisPiezoController','KinesisQuadDetector'):
+            setattr(self, kind, self.constructor(kind))
+
+    def constructor(self, kind):
+        """Return a driver-specific fake factory that can inject open failure and validate
+        constructor keywords.
+        """
+        def create(serial, **kwargs):
+            """Construct and register one fake controller unless its driver is configured
+            to fail. Verify quadrant-detector construction omits the unsupported rack
+            keyword.
+            """
+            if kind == self.fail_kind:
+                raise TimeoutError('open failed')
+            if kind == 'KinesisQuadDetector':
+                assert kwargs == {}  # original PFM script passes an unsupported rack keyword
+            device = FakeDevice(kind, serial, **kwargs)
+            self.devices[serial] = device
+            self.constructors.append((kind,serial,kwargs))
+            return device
+        return create
+
+    def list_kinesis_devices(self):
+        """Return a deterministic fake discovery result without invoking FTDI or accessing
+        USB.
+        """
+        return [('27000001','Kinesis DC servo')]
+
+
+@pytest.fixture
+def gateway():
+    """Yield an enabled adapter with the validated test profile and injected fake Thorlabs
+    module. Disconnect fake devices after each test.
+    """
+    module = FakeThorlabs()
+    communication = ThorlabsCommunication(HardwareProfile.model_validate(PROFILE), enabled=True, module_loader=lambda:module)
+    yield communication, module
+    communication.disconnect()
+
+
+def test_default_disabled_does_not_load_or_enumerate():
+    """Verify status and rejected communication requests never load PyLabLib or enumerate
+    USB when physical communication is disabled.
+    """
+    def forbidden():
+        """Fail the test immediately if the disabled gateway unexpectedly tries to load the
+        Thorlabs module.
+        """
+        pytest.fail('PyLabLib must not load in simulation mode')
+    communication = ThorlabsCommunication(module_loader=forbidden)
+    assert communication.status()['enabled'] is False
+    for operation in (communication.discover, communication.connect, communication.read, communication.stop):
+        with pytest.raises(InstrumentFault, match='disabled'):
+            operation()
+    assert communication.disconnect()['retraction_verified'] is False
+
+
+def test_shared_controller_opens_once_and_sensor_signals_are_not_height(gateway):
+    """Verify one connection per physical serial, correct constructor arguments, named
+    detector signals, native-unit labels and cleanup without connection-time motion.
+    """
+    communication, module = gateway
+    snapshot = communication.connect()
+    assert len(module.constructors) == 4
+    assert module.devices['71000001'].kwargs == {'is_rack_system':True}
+    assert module.devices['27000001'].kwargs['scale'] == 'step'
+    assert snapshot['detectors']['detector']['signals_v']['sum'] == 2.5
+    assert snapshot['sample_temperature_c'] is None
+    assert snapshot['physical_position_verified'] is False
+    assert snapshot['axes'][1]['readback_kind'] == 'open_loop_step_counter'
+    assert snapshot['axes'][2]['unit'] == 'V'
+    assert all(not any(c[0] in {'move_by','voltage','pid','mode'} for c in d.calls) for d in module.devices.values())
+    communication.disconnect()
+    assert all(d.closed for d in module.devices.values())
+
+
+def test_motor_and_piezo_commands_use_correct_units_channels_and_timeout(gateway):
+    """Verify driver-specific relative move arguments, channel selection, bounded waits,
+    voltage readback and honest stop verification.
+    """
+    communication, module = gateway
+    communication.connect()
+    assert communication.move_relative('coarse_z',-5)['value'] == -5
+    assert communication.move_relative('intermediate_z',3)['value'] == 3
+    assert ('wait_move',2,0.5) in module.devices['65000001'].calls
+    assert communication.set_voltage('fine_x',0.5)['value'] == 0.5
+    assert module.devices['71000001'].positions[3] == 0
+    assert communication.stop()['physical_stop_verified'] is False
+
+
+def test_limits_read_only_and_fractional_steps_prevent_transmission(gateway):
+    """Verify oversized, fractional, out-of-envelope and read-only requests fail before a
+    physical motion command would be sent.
+    """
+    communication, module = gateway
+    communication.connect()
+    for axis, distance in [('coarse_z',11), ('intermediate_z',1.5), ('fine_z',1)]:
+        with pytest.raises(ValueError):
+            communication.move_relative(axis,distance)
+    module.devices['27000001'].positions[1] = 99
+    with pytest.raises(ValueError, match='envelope'):
+        communication.move_relative('coarse_z',2)
+    with pytest.raises(ValueError):
+        communication.set_voltage('fine_z',0.5)
+    with pytest.raises(ValueError, match='increment'):
+        communication.set_voltage('fine_x',2)
+    assert not any(c[0] == 'move_by' for c in module.devices['27000001'].calls)
+
+
+def test_status_flags_and_external_voltage_source_block_writes(gateway):
+    """Verify limit flags and external voltage sources prevent motor/voltage output
+    commands.
+    """
+    communication, module = gateway
+    communication.connect()
+    module.devices['27000001'].status = ['enabled','sw_fw_lim']
+    with pytest.raises(InstrumentFault, match='status'):
+        communication.move_relative('coarse_z',1)
+    module.devices['71000001'].sources = ['software','ext_in']
+    with pytest.raises(ValueError, match='source'):
+        communication.set_voltage('fine_x',0.5)
+    assert not any(c[0] == 'voltage' for c in module.devices['71000001'].calls)
+
+
+def test_timeout_stops_correct_motor_and_latches_fault(gateway):
+    """Inject a movement timeout, verify the correct channel receives a stop request, and
+    require disconnect/reconnect before new commands.
+    """
+    communication, module = gateway
+    communication.connect()
+    device = module.devices['27000001']
+    device.fail_wait = True
+    with pytest.raises(InstrumentFault, match='unverified'):
+        communication.move_relative('coarse_z',1)
+    assert ('stop',1) in device.calls
+    with pytest.raises(InstrumentFault, match='latched'):
+        communication.move_relative('coarse_z',1)
+    communication.disconnect()
+    assert communication.connect()['source'] == 'pylablib_hardware'
+
+
+def test_partial_connection_is_closed(gateway):
+    """Inject failure while opening the last controller and verify all earlier connections
+    are closed and no session remains.
+    """
+    communication, module = gateway
+    module.fail_kind = 'KinesisQuadDetector'
+    with pytest.raises(InstrumentFault, match='Connection failed'):
+        communication.connect()
+    assert not communication.status()['connected']
+    assert all(d.closed for d in module.devices.values())
+
+
+def test_lost_pre_move_readback_latches_fault_without_sending_motion(gateway):
+    """Inject a readback failure before motion and verify it latches an unverified-position
+    fault without transmitting move_by.
+    """
+    communication, module = gateway
+    communication.connect()
+    device = module.devices['27000001']
+    device.fail_read = True
+    with pytest.raises(InstrumentFault, match='unverified'):
+        communication.move_relative('coarse_z',1)
+    assert not any(c[0] == 'move_by' for c in device.calls)
+    assert communication.status()['fault']
+
+
+def test_read_only_detector_rejects_mode_changes_and_piezo_never_autoenables(gateway):
+    """Verify detector-write permissions and disabled inertial channels block commands
+    without silently enabling hardware.
+    """
+    communication, module = gateway
+    config = deepcopy(PROFILE)
+    config['controllers'][-1]['detector_writes'] = False
+    communication.profile = HardwareProfile.model_validate(config)
+    communication.connect()
+    with pytest.raises(ValueError, match='not enabled'):
+        communication.configure_detector('detector',mode='closed_loop')
+    device = module.devices['65000001']
+    device.enabled_channels = [1]
+    with pytest.raises(InstrumentFault, match='already be enabled'):
+        communication.move_relative('intermediate_z',1)
+    assert not any(c[0] == 'move_by' for c in device.calls)
+
+
+def test_lost_pre_move_readback_latches_fault_without_sending_motion(gateway):
+    """Inject a readback failure before motion and verify it latches an unverified-position
+    fault without transmitting move_by.
+    """
+    communication, module = gateway
+    communication.connect()
+    device = module.devices['27000001']
+    device.fail_read = True
+    with pytest.raises(InstrumentFault, match='unverified'):
+        communication.move_relative('coarse_z',1)
+    assert not any(c[0] == 'move_by' for c in device.calls)
+    assert communication.status()['fault']
+
+
+def test_read_only_detector_rejects_mode_changes_and_piezo_never_autoenables(gateway):
+    """Verify detector-write permissions and disabled inertial channels block commands
+    without silently enabling hardware.
+    """
+    communication, module = gateway
+    config = deepcopy(PROFILE)
+    config['controllers'][-1]['detector_writes'] = False
+    communication.profile = HardwareProfile.model_validate(config)
+    communication.connect()
+    with pytest.raises(ValueError, match='not enabled'):
+        communication.configure_detector('detector',mode='closed_loop')
+    device = module.devices['65000001']
+    device.enabled_channels = [1]
+    with pytest.raises(InstrumentFault, match='already be enabled'):
+        communication.move_relative('intermediate_z',1)
+    assert not any(c[0] == 'move_by' for c in device.calls)
+
+
+def test_detector_uses_named_signals_normalized_pid_and_operation_mode(gateway):
+    """Verify explicit detector settings use named normalized gains and reject the out-of-
+    range PID values in the original PFM script.
+    """
+    communication, module = gateway
+    communication.connect()
+    communication.configure_detector('detector',pid={'p':0.2,'i':0.1,'d':0},mode='monitor')
+    assert ('pid',{'p':0.2,'i':0.1,'d':0}) in module.devices['89000001'].calls
+    with pytest.raises(ValueError, match='between 0 and 1'):
+        communication.configure_detector('detector',pid={'p':6,'i':0.12,'d':7})
+
+
+@pytest.mark.parametrize('change', ['placeholder','units','shared_serial','duplicate_channel','detector_rack'])
+def test_invalid_mapping_rejected_before_library_import(change):
+    """Verify placeholder serials, wrong units, duplicate serial/channel mappings and
+    invalid detector rack flags fail profile validation before driver loading.
+    """
+    config = deepcopy(PROFILE)
+    if change == 'placeholder': config['controllers'][0]['serial'] = '00000000'
+    if change == 'units': config['axes'][1]['unit'] = 'V'
+    if change == 'shared_serial': config['controllers'][1]['serial'] = config['controllers'][0]['serial']
+    if change == 'duplicate_channel': config['axes'][1]['controller'] = 'coarse'; config['axes'][1]['channel'] = 1
+    if change == 'detector_rack': config['controllers'][-1]['is_rack_system'] = True
+    with pytest.raises(ValidationError):
+        HardwareProfile.model_validate(config)
+
+
+def test_hardware_api_uses_adapter_and_keeps_scans_simulated(tmp_path, gateway):
+    """Exercise hardware API routes against injected fake controllers while confirming the
+    scan backend remains simulated, invalid bodies fail, foreign origins are blocked and
+    lifespan cleanup closes devices.
+    """
+    communication, module = gateway
+    with TestClient(create_app(tmp_path,hardware=communication)) as client:
+        assert client.get('/api/hardware/status').json()['library'] == 'pylablib.devices.Thorlabs'
+        assert not module.constructors
+        assert client.post('/api/hardware/connect').status_code == 200
+        assert client.post('/api/hardware/axes/coarse_z/move',json={'distance_steps':2}).json()['value'] == 2
+        assert client.post('/api/hardware/axes/coarse_z/move',json={'distance_steps':0.5}).status_code == 422
+        assert client.post('/api/hardware/detectors/detector/pid',json={'p':6,'i':0.1,'d':7}).status_code == 422
+        assert client.post('/api/hardware/readings').json()['source'] == 'pylablib_hardware'
+        assert client.get('/api/live').json()['backend'] == 'simulation'
+        assert client.post('/api/hardware/stop',headers={'Origin':'https://untrusted.example'}).status_code == 403
+    assert all(d.closed for d in module.devices.values())
+
+
+def test_hardware_api_disabled_without_explicit_launch(tmp_path):
+    """Verify the normal app exposes disabled hardware status and refuses
+    discovery/connection requests.
+    """
+    with TestClient(create_app(tmp_path)) as client:
+        assert client.get('/api/hardware/status').json()['enabled'] is False
+        assert client.post('/api/hardware/discover').status_code == 409
+        assert client.post('/api/hardware/connect').status_code == 409
+
+
+def test_contract_matches_installed_pylablib_without_opening_usb():
+    # No constructors/discovery calls: binding signatures cannot send hardware commands.
+    """Bind the adapter command arguments against installed PyLabLib signatures without
+    constructing a device or enumerating USB. Skip only when the optional package is
+    absent.
+    """
+    pytest.importorskip('pylablib')
+    from pylablib.devices import Thorlabs
+    inspect.signature(Thorlabs.KinesisMotor).bind('27000001',scale='step',is_rack_system=False)
+    inspect.signature(Thorlabs.KinesisPiezoMotor).bind('65000001',is_rack_system=False)
+    inspect.signature(Thorlabs.KinesisPiezoController).bind('71000001',is_rack_system=True)
+    inspect.signature(Thorlabs.KinesisQuadDetector).bind('89000001')
+    for kind, kwargs in [(Thorlabs.KinesisMotor, {'scale':False}), (Thorlabs.KinesisPiezoMotor, {'auto_enable':False})]:
+        inspect.signature(kind.move_by).bind(None,1,channel=1,**kwargs)
+        inspect.signature(kind.wait_move).bind(None,channel=1,timeout=1)
+        inspect.signature(kind.stop).bind(None,channel=1,sync=False)
+    inspect.signature(Thorlabs.KinesisPiezoController.set_output_voltage).bind(None,1,units='V',channel=1)

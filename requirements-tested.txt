@@ -1,0 +1,8 @@
+# Direct dependency versions used for the recorded validation.
+fastapi==0.141.1
+uvicorn==0.47.0
+pydantic==2.10.6
+h5py==3.12.1
+numpy==2.0.2
+pytest==9.1.1
+httpx==0.28.1

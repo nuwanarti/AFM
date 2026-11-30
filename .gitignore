@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+frontend/node_modules/
+frontend/.npm-cache/
+frontend/*.tsbuildinfo
+data/
+*.log
+.tools/
+server.pid
+config/hardware.local.json
