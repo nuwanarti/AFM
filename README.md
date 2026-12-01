@@ -4,6 +4,8 @@ A local AFM / scanning thermal microscopy application with a Python backend and 
 
 ## Understand the code
 
+For deployment to the connected lab computer, start with [COMMISSIONING.md](COMMISSIONING.md). `Commission-AFM.ps1` installs an isolated Python environment and performs a read-only real-controller check. `afm_cli.py` supports JSON file requests, recorded readbacks, explicitly bounded moves and the existing calibrated force-volume worker. No GUI change is required.
+
 Read [CODE_FLOW.md](CODE_FLOW.md) for startup, all scan strategies, pause/resume/stop, faults, storage, restart and PyLabLib communication. Python functions and named frontend functions have purpose/behavior comments. [MANUAL_NOTES.md](MANUAL_NOTES.md) compares the implementation with the supplied Revision G AFM manual.
 
 ## Run the application

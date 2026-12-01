@@ -2,6 +2,7 @@
 from collections import namedtuple
 from copy import deepcopy
 import inspect
+import struct
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -32,6 +33,18 @@ PROFILE = {
 
 
 class FakeDevice:
+    _invert_xdiff = True
+
+    def query(self, command, subtype):
+        """Return a raw Quad_Readings payload without implementing a physical transport."""
+        assert (command, subtype) == (0x0871, 3)
+        values = self.get_readings()
+        def signed(value):
+            """Encode fake optical voltages with the same signed endpoints as the manual."""
+            return round(value * (32768 if value < 0 else 32767) / 10)
+        return SimpleNamespace(data=struct.pack('<HhhHhh', 3, signed(-values.xdiff), signed(values.ydiff),
+                               round(values.sum * 65535 / 10), signed(-values.xpos), signed(values.ypos)))
+
     def __init__(self, kind, serial, **kwargs):
         """Initialize an in-memory controller double with channel counters, recorded
         commands and injectable read/wait failures. No USB transport exists in this
@@ -205,6 +218,37 @@ class FakeThorlabs:
         return [('27000001','Kinesis DC servo')]
 
 
+def test_motor_wrong_final_counter_latches_fault_and_does_not_retry(gateway):
+    """A returned idle status must not conceal a motor that failed to reach its target."""
+    communication, module = gateway
+    communication.connect()
+    motor = module.devices['27000001']
+    def stalled(distance, **kwargs):
+        """Accept one fake command while leaving the position counter unchanged."""
+        motor.calls.append(('stalled', distance))
+    motor.move_by = stalled
+    with pytest.raises(InstrumentFault, match='did not reach'):
+        communication.move_relative('coarse_z', 1)
+    assert sum(call[0] == 'stalled' for call in motor.calls) == 1
+    assert ('stop', 1) in motor.calls
+    assert communication.status()['fault']
+
+
+def test_wrong_voltage_readback_latches_fault_without_retry(gateway):
+    """An accepted write with unchanged readback must report an unverified output."""
+    communication, module = gateway
+    communication.connect()
+    piezo = module.devices['71000001']
+    def ignored(voltage, **kwargs):
+        """Record one fake SET while deliberately not changing its command readback."""
+        piezo.calls.append(('ignored_voltage', voltage))
+    piezo.set_output_voltage = ignored
+    with pytest.raises(InstrumentFault, match='differs'):
+        communication.set_voltage('fine_x', 0.1)
+    assert sum(call[0] == 'ignored_voltage' for call in piezo.calls) == 1
+    assert communication.status()['fault']
+
+
 @pytest.fixture
 def gateway():
     """Yield an enabled adapter with the validated test profile and injected fake Thorlabs
@@ -242,7 +286,7 @@ def test_shared_controller_opens_once_and_sensor_signals_are_not_height(gateway)
     assert len(module.constructors) == 4
     assert module.devices['71000001'].kwargs == {'is_rack_system':True}
     assert module.devices['27000001'].kwargs['scale'] == 'step'
-    assert snapshot['detectors']['detector']['signals_v']['sum'] == 2.5
+    assert snapshot['detectors']['detector']['signals_v']['sum'] == pytest.approx(16384 * 10 / 65535)
     assert snapshot['sample_temperature_c'] is None
     assert snapshot['physical_position_verified'] is False
     assert snapshot['axes'][1]['readback_kind'] == 'open_loop_step_counter'

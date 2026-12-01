@@ -1,0 +1,11 @@
+{
+  "id": "simulation-volume-001",
+  "operation": "scan",
+  "config": {
+    "backend": "simulation",
+    "mode": "force_volume",
+    "nx": 4,
+    "ny": 4,
+    "speed": 1000
+  }
+}

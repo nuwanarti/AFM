@@ -1,5 +1,13 @@
 # Validation record
 
+## CLI and file commissioning — 1 December 2026
+
+All **85 backend tests passed** on Windows/Python 3.12.3, including 11 new CLI/protocol checks and two additional final-readback failure checks. The command tests cover the supplied KPA SUM scaling endpoints, per-model read-only query allowlists, cleanup after timeout, hardware/motion/STOP gates, malformed and BOM JSON files, stale initial position rejection, bounded step/voltage commands, cached replies and interrupted-ID rejection. A 4 × 4 simulated force volume completed through the file dispatcher with SQLite and CSV ZIP output. An explicit hardware single curve completed through the real acquisition adapter against fake USB drivers, with no simulation fallback. Wrong motor-counter and voltage readbacks latch faults without retrying commands.
+
+A separately launched mailbox process accepted an atomically renamed UTF-8/BOM request and wrote a complete environment reply; that round trip did not access USB. PowerShell syntax validation passed for `Commission-AFM.ps1`, and Git whitespace checks passed. The existing frontend source and compiled interfaces were not modified.
+
+The supplied APT/KPZ/KPA protocol PDFs were read and the detector conversion table was visually checked. Local PyLabLib 1.4.5 constructor/query source was audited. These checks do **not** establish a real connection, verified axis wiring, stage/cantilever calibration, physical motion or a real material scan. The lab computer must run the deployed probe and supply its local results before those commissioning steps can be verified. No local USB enumeration or physical command was performed during this implementation.
+
 Validated on 11 November 2026 using Python 3.12.3 on Windows. Direct dependency versions are in `requirements-tested.txt`; the React build has a committed npm lockfile.
 
 ## Automated checks

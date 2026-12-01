@@ -2,6 +2,8 @@
 
 ## Implemented communication
 
+The CLI/file prototype and first real connection workflow are documented in [COMMISSIONING.md](COMMISSIONING.md). Its generic `BasicKinesisDevice` probe avoids motor initialization commands. Detector replies now retain raw counts and use the supplied protocol's unsigned SUM conversion (0..65535 = 0..10 V), while calibrated acquisition preserves PyLabLib's X sign convention.
+
 `backend/afm/thorlabs.py` uses **PyLabLib 1.4.5**, imported lazily as `from pylablib.devices import Thorlabs`. The scan engine defaults to the local physics model. A separate calibrated `HardwareMicroscope` adapter now executes the same scan strategies through the gateway when a physical source is explicitly selected. See [METHOD_SUPPORT.md](METHOD_SUPPORT.md) for capabilities and verification limits.
 
 | Controller class | Sending commands | Reading replies |

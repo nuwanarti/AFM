@@ -1,0 +1,5 @@
+{
+  "id": "connection-check-001",
+  "operation": "probe",
+  "timeout_s": 2
+}

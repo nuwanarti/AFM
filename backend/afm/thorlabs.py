@@ -237,7 +237,14 @@ class ThorlabsCommunication:
                 for config in self.profile.controllers:
                     if config.driver == "KinesisQuadDetector":
                         device = self._devices[config.id]
-                        detectors[config.id] = {"signals_v": _record(device.get_readings()),
+                        from .commissioning import quad_readings
+                        reading = quad_readings(device)
+                        # Preserve the library X convention used by existing calibration.
+                        if device._invert_xdiff:
+                            reading['signals_v']['xdiff'] *= -1
+                            reading['signals_v']['xpos'] *= -1
+                        reading['coordinate_convention'] = 'PyLabLib X sign convention; protocol SUM scaling'
+                        detectors[config.id] = {**reading,
                                                 "mode": device.get_operation_mode(),
                                                 "pid": _record(device.get_pid_parameters())}
                 return {"source": "pylablib_hardware", "axes": axes, "detectors": detectors,
@@ -289,6 +296,8 @@ class ThorlabsCommunication:
                 device.wait_move(channel=axis.channel, timeout=self.profile.motion_timeout_s)
                 result = self._read_axis(axis, config, device)
                 self._guard_motion_status(result["status"])
+                if result['value'] != target:
+                    raise InstrumentFault('Motor counter did not reach the requested target; no retry will be sent.')
                 self._events.append(f"{axis_id}: relative move {distance_steps} controller steps.")
                 return result
             except Exception as error:
@@ -324,6 +333,8 @@ class ThorlabsCommunication:
                     raise ValueError("Voltage exceeds the controller's selected range.")
                 device.set_output_voltage(voltage_v, units="V", **kwargs)
                 result = self._read_axis(axis, config, device)
+                if abs(result['value'] - voltage_v) > device.get_voltage_range(**kwargs) / 32767 * 2:
+                    raise InstrumentFault('Piezo command-voltage readback differs from the requested value; output unverified.')
                 self._events.append(f"{axis_id}: set output to {voltage_v:g} V; displacement is uncalibrated.")
                 return result
             except ValueError:
@@ -380,10 +391,12 @@ class ThorlabsCommunication:
             self._events.append("Motor stop requests sent. No automatic retraction or piezo voltage change.")
             return {"axes": result, "physical_stop_verified": False}
 
-    def disconnect(self):
+    def disconnect(self, *, stop_motors=True):
         """Request motor stops when connected, then close all opened device handles in
         reverse order and collect close errors. Clear the session registry without
-        changing piezo voltage or detector mode. Report disconnection while leaving
+        changing piezo voltage or detector mode. Read-only CLI sessions can explicitly
+        close handles with stop_motors=False to avoid sending stop commands.
+        Report disconnection while leaving
         physical tip clearance unverified.
         """
         with self._lock:
@@ -391,7 +404,7 @@ class ThorlabsCommunication:
                 raise InstrumentFault("Stop acquisition before disconnecting its controllers.")
             errors = []
             # Stopping controller-driven motion does not establish tip clearance.
-            if self._devices:
+            if self._devices and stop_motors:
                 self.stop()
             for key, device in reversed(list(self._devices.items())):
                 try:
