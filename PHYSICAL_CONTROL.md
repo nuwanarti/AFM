@@ -32,7 +32,7 @@ Profiles saved with or without a UTF-8 BOM are accepted. Startup loads the profi
 
 The Python suite passed all 102 tests locally and on the lab computer. TypeScript validation, the production build and all 12 frontend data checks passed. The lab browser connected to the three KPZ101 channels and the KPA101 detector through PyLabLib. Readbacks reported zero commanded piezo voltage, with the controller range and software input source exposed in the interface.
 
-The installed profile remains read-only because the mechanical stage model, actuator limits and probe clearance have not been established. No physical voltage change or motor movement was performed. Real motion and force feedback remain unvalidated. The H1600 Cam image is available locally in S-eye; it is not streamed by this application.
+The installed profile remains read-only because the mechanical stage model and actuator limits have not been established. No physical voltage change or motor movement was performed. Real motion and force feedback remain unvalidated. The H1600 Cam image is available locally in S-eye; it is not streamed by this application.
 
 ## Function flow
 
