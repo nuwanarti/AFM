@@ -21,6 +21,15 @@ Open **http://127.0.0.1:8765**. On Windows, `Start-AFM.ps1` also starts the appl
 
 The service binds to loopback only. The browser and Python service run on the same computer. Runtime operation needs no internet connection. An optional port can be selected with `python start.py --port 8766`. The background instance started during setup can be stopped with `Stop-AFM.ps1`. Displayed dates use Europe/Brussels; exported event timestamps retain UTC.
 
+For a private HTTPS reverse proxy such as Tailscale Serve, explicitly allow its exact origin:
+
+```powershell
+python start.py --external-origin https://lab-computer.example-tailnet.ts.net
+tailscale serve --bg 8765
+```
+
+The configured hostname and HTTPS browser/WebSocket origin are admitted alongside localhost. Normal launch still accepts only local hostnames. This setting adds no login system; keep access within the trusted private network. Public Funnel deployment needs an authentication layer. The service remains bound to loopback and hardware stays disabled unless separately enabled with its validated profile.
+
 ## Separate manual-control GUI
 
 Run `Start-Manual-AFM.ps1` or `python start_manual.py --open`, then open **http://127.0.0.1:8766/**. Select coarse motor, intermediate piezo or fine scanner, choose X/Y/Z and make relative moves. Record each point by manually approaching, holding and retracting, then save it. Force, total Z and probe temperature plot together; CSV and SVG exports are included. This independent simulation does not change the existing interface or connect hardware. See [MANUAL_CONTROL.md](MANUAL_CONTROL.md) for the workflow and code flow.

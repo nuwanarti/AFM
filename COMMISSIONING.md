@@ -27,11 +27,11 @@ Each controller is opened once using PyLabLib's `BasicKinesisDevice`. Its FTDI i
 
 | Actual model | Additional read requests | Result |
 | --- | --- | --- |
-| KPZ101 | `0x0641`, `0x07D5`, `0x0644`, `0x0653`, `0x065B` | Position-control mode, voltage range, command-voltage count, input source and status |
+| KPZ101 | `0x0641`, `0x07D5`, `0x0644`, `0x0653`, `0x0660` | Position-control mode, voltage range, command-voltage count, input source and full status update |
 | KPA101, TPA101, TQD001 | `0x0871`, subtypes 3 and 7 | Detector counts/voltages and operating mode |
 | Other models | None | Identity only, with an explicit unsupported-readout note |
 
-No discovery command sets a voltage, moves, homes, zeros, enables a channel, changes PID, or changes a control mode. A partial failure fails the overall check while preserving results from the remaining devices. A response timeout does not trigger a retry or a SET command.
+No discovery command sets a voltage, moves, homes, zeros, enables a channel, changes PID, or changes a control mode. A partial failure fails the overall check while preserving results from the remaining devices. If identity receives no reply at the standalone destination, the probe closes that handle and tries the documented rack motherboard address. Rack chassis serials can differ from USB serials; both are preserved and the mismatch is explicitly labeled. This fallback does not verify physical axis routing. Other read failures do not trigger retries or SET commands. KPZ status uses the full `0x0660` update supported by the installed firmware and PyLabLib; older standalone `0x065B` queries can time out.
 
 The supplied APT issue 37 protocol excerpts describe SUM as unsigned 0..65535 = 0..10 V. PyLabLib 1.4.5's `get_readings()` uses a different SUM conversion. `commissioning.py` decodes the wire counts according to the supplied manual and preserves them. Compare those values with the vendor display during commissioning. The probe exposes protocol X/Y signs. The existing gateway preserves PyLabLib's inverted X convention for its calibrated XDIFF channel and labels that convention explicitly. Calibrate normal force against that gateway convention.
 

@@ -43,7 +43,7 @@ class ProbeDevice:
             (0x07D5, 1):SimpleNamespace(data=struct.pack('<HHHHH', 1, 1, 3, 0, 0)),
             (0x0644, 1):SimpleNamespace(data=struct.pack('<Hh', 1, 16384)),
             (0x0653, 1):SimpleNamespace(data=struct.pack('<HH', 1, 1)),
-            (0x065B, 1):SimpleNamespace(data=struct.pack('<HI', 1, 0x80000001)),
+            (0x0660, 1):SimpleNamespace(data=struct.pack('<HhhI', 1, 16384, 0, 0x80000001)),
             (0x0871, 3):SimpleNamespace(data=struct.pack('<HhhHhh', 3, 100, -100, 65535, 0, 0)),
             (0x0871, 7):SimpleNamespace(data=struct.pack('<HH', 7, 3)),
         }
@@ -72,6 +72,30 @@ def test_probe_models_are_identified_and_only_read_messages_sent():
     assert result['devices'][1]['detector']['mode'] == 'closed_loop'
     assert devices[2].calls == []
     assert all(device.closed for device in devices)
+
+
+def test_rack_identity_fallback_preserves_both_serial_numbers():
+    """A rack motherboard reply can differ from USB identity without inventing axis mapping."""
+    devices = []
+    def make(serial, **kwargs):
+        """Timeout at the standalone address and return a chassis reply at the rack address."""
+        device = ProbeDevice(serial, **kwargs)
+        devices.append(device)
+        def identity():
+            """Return a generic rack serial only when the correct motherboard address is used."""
+            if not kwargs['is_rack_system']:
+                raise TimeoutError('no standalone identity reply')
+            return namedtuple('Info','serial_no model_no')(70000000,'BSC203')
+        device.get_device_info = identity
+        return device
+    library = SimpleNamespace(BasicKinesisDevice=make,
+        list_kinesis_devices=lambda:[('70000001','test rack')])
+    result = probe(module_loader=lambda:library)
+    assert result['ok'] and all(device.closed for device in devices)
+    item = result['devices'][0]
+    assert item['serial'] == '70000001' and item['identity']['serial_no'] == 70000000
+    assert item['addressing'] == 'rack' and not item['reported_serial_matches_usb']
+    assert all(not device.calls for device in devices)
 
 
 def test_probe_failure_retains_other_results_and_closes():

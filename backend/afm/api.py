@@ -17,12 +17,13 @@ from .thorlabs import ThorlabsCommunication
 from .hardware_microscope import HardwareMicroscope
 from .physics import surface_at
 from .storage import RunStore
+from .web_access import external_origin as validate_external_origin
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, hardware=None):
+def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, hardware=None, external_origin=None):
     """Construct the FastAPI application, store, virtual acquisition manager and separately
     gated PyLabLib gateway. Optionally validate a hardware profile from the explicit
     launch environment. Register HTTP/WebSocket routes, error handling and the compiled
@@ -46,8 +47,12 @@ def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, 
         application.state.manager.shutdown()
         communication.disconnect()
 
+    trusted_origin, trusted_hostname = validate_external_origin(external_origin or os.environ.get('AFM_EXTERNAL_ORIGIN'))
     application = FastAPI(title="SThJump Studio", version="0.2.0", lifespan=lifespan)
-    application.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+    hosts = ["127.0.0.1", "localhost", "testserver"]
+    if trusted_hostname:
+        hosts.append(trusted_hostname)
+    application.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
     store = RunStore(Path(data_dir or os.environ.get("AFM_DATA_DIR", ROOT / "data")))
     manager = ExperimentManager(store, hardware_factory=lambda config: HardwareMicroscope(communication, config))
     application.state.manager = manager
@@ -63,6 +68,8 @@ def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, 
         origin = request.headers.get("origin")
         if request.method not in {"GET", "HEAD", "OPTIONS"} and origin:
             allowed = {f"http://{request.headers.get('host')}", "http://127.0.0.1:5173", "http://localhost:5173"}
+            if trusted_origin:
+                allowed.add(trusted_origin)
             if origin not in allowed:
                 return JSONResponse({"detail": "Requests must originate from the local application."}, status_code=403)
         response = await call_next(request)
@@ -206,6 +213,8 @@ def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, 
         """
         origin = socket.headers.get("origin")
         allowed = {f"http://{socket.headers.get('host')}", "http://127.0.0.1:5173", "http://localhost:5173"}
+        if trusted_origin:
+            allowed.add(trusted_origin)
         if origin and origin not in allowed:
             await socket.close(code=1008)
             return

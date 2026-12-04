@@ -18,12 +18,21 @@ def main():
     parser.add_argument("--open", action="store_true", help="Open the application in your browser")
     parser.add_argument("--enable-hardware", action="store_true", help="Allow explicit physical USB communication requests")
     parser.add_argument("--hardware-profile", type=Path, help="Validated JSON controller/channel mapping")
+    parser.add_argument("--external-origin", help="Exact HTTPS origin for a private reverse proxy, such as Tailscale Serve")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
     sys.path.insert(0, str(root / "backend"))
     # CLI is authoritative; inherited environment cannot silently enable physical communication.
     os.environ.pop("AFM_ENABLE_HARDWARE", None)
     os.environ.pop("AFM_HARDWARE_PROFILE", None)
+    os.environ.pop('AFM_EXTERNAL_ORIGIN', None)
+    if args.external_origin:
+        from afm.web_access import external_origin
+        try:
+            origin, _ = external_origin(args.external_origin)
+        except ValueError as error:
+            parser.error(str(error))
+        os.environ['AFM_EXTERNAL_ORIGIN'] = origin
     if args.enable_hardware:
         if not args.hardware_profile:
             parser.error("--enable-hardware requires --hardware-profile")
