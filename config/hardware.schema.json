@@ -288,6 +288,13 @@
       "title": "Motion Timeout S",
       "type": "number"
     },
+    "manual_voltage_limit_v": {
+      "default": 15,
+      "exclusiveMinimum": 0.0,
+      "maximum": 75.0,
+      "title": "Manual Voltage Limit V",
+      "type": "number"
+    },
     "acquisition": {
       "anyOf": [
         {

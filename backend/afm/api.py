@@ -33,7 +33,7 @@ def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, 
         profile_path = os.environ.get("AFM_HARDWARE_PROFILE")
         if not profile_path:
             raise ValueError("AFM_HARDWARE_PROFILE is required when physical communication is enabled.")
-        hardware_profile = HardwareProfile.model_validate_json(Path(profile_path).read_text(encoding="utf-8"))
+        hardware_profile = HardwareProfile.model_validate_json(Path(profile_path).read_text(encoding="utf-8-sig"))
         hardware_enabled = True
     communication = hardware or ThorlabsCommunication(hardware_profile, enabled=hardware_enabled)
 

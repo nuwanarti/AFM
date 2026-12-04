@@ -2,6 +2,7 @@
 from collections import namedtuple
 from copy import deepcopy
 import inspect
+import json
 import struct
 from types import SimpleNamespace
 
@@ -258,6 +259,65 @@ def gateway():
     communication = ThorlabsCommunication(HardwareProfile.model_validate(PROFILE), enabled=True, module_loader=lambda:module)
     yield communication, module
     communication.disconnect()
+
+
+def test_manual_voltage_cap_blocks_large_commands_before_usb_write():
+    """The browser/API cannot exceed the manual cap even with a wider native axis envelope."""
+    profile=deepcopy(PROFILE)
+    profile['axes'][2]['max_increment']=20
+    module=FakeThorlabs()
+    communication=ThorlabsCommunication(HardwareProfile.model_validate(profile),enabled=True,module_loader=lambda:module)
+    try:
+        communication.connect()
+        piezo=module.devices['71000001']
+        assert communication.status()['manual_voltage_limit_v']==15
+        with pytest.raises(ValueError,match='Manual voltage exceeds'):
+            communication.set_voltage('fine_x',15.01)
+        assert not any(c[0]=='voltage' for c in piezo.calls)
+        assert communication.set_voltage('fine_x',15)['value']==15
+    finally:communication.disconnect()
+
+
+def test_unsuitable_controller_range_is_rejected_without_adjusting_settings(gateway):
+    """A low requested command must not hide a 100/150 V controller range on an AFM stage."""
+    communication,module=gateway
+    communication.connect()
+    piezo=module.devices['71000001']
+    piezo.get_voltage_range=lambda **kwargs:150
+    with pytest.raises(ValueError,match='no greater than 75'):
+        communication.set_voltage('fine_x',.1)
+    assert not any(c[0]=='voltage' for c in piezo.calls)
+    assert piezo.sources==['software']
+
+
+def test_read_only_profile_disconnect_does_not_send_motor_stops():
+    """Closing an inspection-only session changes neither motor motion nor piezo output."""
+    profile=deepcopy(PROFILE)
+    for axis in profile['axes']:axis['writable']=False
+    module=FakeThorlabs()
+    communication=ThorlabsCommunication(HardwareProfile.model_validate(profile),enabled=True,module_loader=lambda:module)
+    communication.connect()
+    communication.disconnect()
+    assert all(not any(c[0] in {'stop','voltage','move_by'} for c in d.calls) for d in module.devices.values())
+
+
+def test_manual_cap_rejects_nonfinite_and_out_of_stage_limits():
+    """Manual ceilings must be finite positive voltages and cannot authorize more than 75 V."""
+    for limit in [0,-15,75.01,float('nan'),float('inf')]:
+        with pytest.raises(ValidationError):
+            HardwareProfile.model_validate({**PROFILE,'manual_voltage_limit_v':limit})
+
+
+def test_windows_bom_profile_loads_without_opening_usb(tmp_path,monkeypatch):
+    """A profile saved by Windows PowerShell must load while controllers remain disconnected."""
+    path=tmp_path/'hardware.local.json'
+    path.write_text(json.dumps(PROFILE),encoding='utf-8-sig')
+    monkeypatch.setenv('AFM_ENABLE_HARDWARE','1')
+    monkeypatch.setenv('AFM_HARDWARE_PROFILE',str(path))
+    with TestClient(create_app(tmp_path/'data')) as client:
+        status=client.get('/api/hardware/status').json()
+        assert status['enabled'] and status['configured'] and not status['connected']
+        assert status['manual_voltage_limit_v']==15
 
 
 def test_default_disabled_does_not_load_or_enumerate():

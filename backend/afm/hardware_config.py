@@ -62,6 +62,7 @@ class HardwareProfile(HardwareModel):
     controllers: tuple[ControllerConfig, ...] = Field(min_length=1)
     axes: tuple[AxisConfig, ...] = ()
     motion_timeout_s: float = Field(default=10, ge=0.1, le=120)
+    manual_voltage_limit_v: float = Field(default=15, gt=0, le=75)
     acquisition: "AcquisitionCalibration | None" = None
 
     @model_validator(mode="after")

@@ -13,4 +13,15 @@
 .hardware-axis { display:flex; align-items:end; gap:12px; margin:12px 0; }
 .hardware-axis .field { margin:0; }
 .hardware-axis input { width:160px; padding:8px; }
+.physical-reference { padding:24px; }
+.physical-reference h2 { font-size:17px; margin:0 0 20px; }
+.physical-reference-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:24px; }
+.physical-reference strong { font-size:13px; }
+.physical-reference p { font-size:12px; color:#69756e; line-height:1.75; }
+.physical-axis-control .field select { width:100%; min-width:220px; padding:10px; }
+.physical-axis-facts { display:flex; flex-wrap:wrap; gap:30px; margin:20px 0; }
+.physical-axis-facts span { display:block; font-size:11px; color:#69756e; margin-bottom:6px; }
+.physical-axis-facts strong { font-size:13px; font-weight:600; }
+.physical-readonly { padding:12px 15px; border-left:3px solid #b78a45; background:#faf6ed; }
+@media(max-width:900px) { .physical-reference-grid { grid-template-columns:1fr; gap:8px; } }
 @media(max-width:650px) { .hardware-panel .panel-heading { flex-wrap:wrap; gap:12px; } .hardware-facts { gap:18px; } .hardware-axis { flex-wrap:wrap; } }

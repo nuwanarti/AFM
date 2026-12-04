@@ -36,6 +36,10 @@ Run `Start-Manual-AFM.ps1` or `python start_manual.py --open`, then open **http:
 
 If the default port is occupied by other instrument software, select a free port, for example `python start_manual.py --port 8767`. For a separate private HTTPS proxy, also pass its exact origin, such as `--external-origin https://lab-computer.example-tailnet.ts.net:8443`. This setting is independent of the automated application and adds no public authentication system.
 
+## Physical motor control
+
+The main application's **Physical control** tab provides real PyLabLib connection, readbacks and bounded native motor/piezo commands for configured channels. Manual voltage commands default to a 15 V software ceiling and also obey axis increments, output mode/source and a controller-range check. This ceiling is distinct from the controller's ±15 V power supply and the documented MAX311D stage's 75 V maximum. Unverified channels remain read-only. See [PHYSICAL_CONTROL.md](PHYSICAL_CONTROL.md) for the documentation review, configuration and command flow.
+
 ## First experiment
 
 1. Choose a virtual sample and acquisition method. A single curve is the quickest check.

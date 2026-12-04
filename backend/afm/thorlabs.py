@@ -78,6 +78,7 @@ class ThorlabsCommunication:
                         and self.profile.acquisition.enabled and self.profile.acquisition.manual_clearance_verified
                         and self.profile.acquisition.software_force_control_verified and not self._fault),
                     "scan_active": self._scan_token is not None,
+                    "manual_voltage_limit_v": self.profile.manual_voltage_limit_v if self.profile else 15,
                     "methods": ["constant_force", "constant_height", "force_distance", "force_volume", "single_curve"],
                     "controllers": [c.model_dump() for c in self.profile.controllers] if self.profile else [],
                     "axes": [a.model_dump() for a in self.profile.axes] if self.profile else [],
@@ -200,16 +201,20 @@ class ThorlabsCommunication:
         if config.driver == "KinesisPiezoController":
             value = device.get_output_voltage(units="V", **kwargs)
             kind = "command_voltage"
+            electrical = {"selected_voltage_range_v": device.get_voltage_range(**kwargs),
+                          "voltage_source": list(device.get_voltage_source(**kwargs))}
         elif config.driver == "KinesisMotor":
             value = device.get_position(scale=False, **kwargs)
             kind = "controller_steps"
+            electrical = {}
         else:
             value = device.get_position(**kwargs)
             kind = "open_loop_step_counter"
+            electrical = {}
         if not math.isfinite(float(value)):
             raise InstrumentFault("Controller returned a nonfinite axis value.")
         return {"id": axis.id, "value": value, "unit": axis.unit,
-                "readback_kind": kind, "status": list(status), "physical_position_verified": False}
+                "readback_kind": kind, "status": list(status), "physical_position_verified": False, **electrical}
 
     def _read_axis(self, axis, config, device):
         """Wrap a single-axis read so any device/readback error latches a communication
@@ -320,6 +325,8 @@ class ThorlabsCommunication:
                 raise ValueError("This axis is not enabled for voltage output in the hardware profile.")
             if not math.isfinite(voltage_v) or not axis.minimum <= voltage_v <= axis.maximum:
                 raise ValueError("Voltage is outside the configured envelope.")
+            if self._scan_token is None and voltage_v > self.profile.manual_voltage_limit_v:
+                raise ValueError(f"Manual voltage exceeds the profile limit of {self.profile.manual_voltage_limit_v:g} V.")
             try:
                 before = self._read_axis(axis, config, device)
                 if abs(voltage_v - before["value"]) > axis.max_increment:
@@ -327,9 +334,12 @@ class ThorlabsCommunication:
                 kwargs = {"channel": axis.channel}
                 if "enabled" not in before["status"] or "closed_loop" in before["status"]:
                     raise ValueError("Voltage output requires an enabled piezo in open loop.")
-                if set(device.get_voltage_source(**kwargs)) != {"software"}:
+                if set(before["voltage_source"]) != {"software"}:
                     raise ValueError("Set the voltage source to software in the controller before using this command.")
-                if voltage_v > device.get_voltage_range(**kwargs):
+                selected_range = before["selected_voltage_range_v"]
+                if self._scan_token is None and selected_range > 75:
+                    raise ValueError("Manual AFM control requires a controller range no greater than 75 V; verify the stage and controller settings.")
+                if voltage_v > selected_range:
                     raise ValueError("Voltage exceeds the controller's selected range.")
                 device.set_output_voltage(voltage_v, units="V", **kwargs)
                 result = self._read_axis(axis, config, device)
@@ -404,7 +414,7 @@ class ThorlabsCommunication:
                 raise InstrumentFault("Stop acquisition before disconnecting its controllers.")
             errors = []
             # Stopping controller-driven motion does not establish tip clearance.
-            if self._devices and stop_motors:
+            if self._devices and stop_motors and any(a.writable and a.unit == 'steps' for a in self.profile.axes):
                 self.stop()
             for key, device in reversed(list(self._devices.items())):
                 try:

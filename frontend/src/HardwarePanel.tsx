@@ -3,9 +3,37 @@ import { Cable, RefreshCw, ShieldCheck } from 'lucide-react';
 import { api } from './api';
 import './hardware.css';
 
-type Axis = {id: string; unit: 'steps' | 'V'; minimum: number; maximum: number; max_increment: number; writable: boolean};
-type HardwareStatus = {library: string; library_version: string | null; enabled: boolean; configured: boolean; connected: boolean; fault: string | null; scan_active: boolean; hardware_scanning_available:boolean; axes: Axis[]; events: string[]};
-type Readings = {source: string; axes: {id: string; value: number; unit: string; readback_kind: string; status: string[]}[]; detectors: Record<string, {signals_v: Record<string, number>; mode: string; pid: Record<string, number>}>};
+type Axis = {id: string; controller:string; channel:number; unit: 'steps' | 'V'; minimum: number; maximum: number; max_increment: number; writable: boolean};
+type HardwareStatus = {library: string; library_version: string | null; enabled: boolean; configured: boolean; connected: boolean; fault: string | null; scan_active: boolean; hardware_scanning_available:boolean; manual_voltage_limit_v:number; controllers:{id:string;serial:string;driver:string}[]; axes: Axis[]; events: string[]};
+type Readings = {source: string; axes: {id: string; value: number; unit: string; readback_kind: string; status: string[]; selected_voltage_range_v?:number;voltage_source?:string[]}[]; detectors: Record<string, {signals_v: Record<string, number>; mode: string; pid: Record<string, number>}>};
+
+/** Select one physical channel and submit explicit native-unit commands within server-enforced limits. */
+function PhysicalAxisCommands({status,readings,pending,command}:{status:HardwareStatus;readings:Readings|null;pending:boolean;command:(action:string,body?:unknown)=>Promise<boolean>}) {
+  const [selected,setSelected]=useState(''),[value,setValue]=useState('');
+  const axis=status.axes.find(a=>a.id===selected)??status.axes[0];
+  if(!axis)return <div className="hardware-results"><h3>Motor and scanner channels</h3><p>No channels are mapped. Confirm the actuator models, controller serials and native limits before loading a writable profile. Strain-gauge readers and the optical detector are sensors, not positioning motors.</p></div>;
+  const controller=status.controllers.find(c=>c.id===axis.controller),reading=readings?.axes.find(a=>a.id===axis.id);
+  const voltage=axis.unit==='V',maximum=voltage?Math.min(axis.maximum,status.manual_voltage_limit_v):axis.max_increment;
+  const minimum=voltage?axis.minimum:-axis.max_increment;
+  const reason=!status.connected?'Connect controllers and read signals first.':status.fault?'Resolve the reported communication fault before moving.':status.scan_active?'A physical acquisition owns the controllers.':!axis.writable?'Read-only channel: its actuator mapping, travel limits and probe clearance must be verified before writes are enabled.':!reading?'Read signals before sending a command.':'';
+  const numeric=Number(value),valid=value.trim()!==''&&Number.isFinite(numeric)&&numeric>=minimum&&numeric<=maximum&&(!voltage?Number.isInteger(numeric):!!reading&&Math.abs(numeric-reading.value)<=axis.max_increment+1e-10);
+  /** Submit once; only a successful command triggers fresh physical readbacks. Never retry a failed write. */
+  async function submit(event:React.FormEvent) {
+    event.preventDefault();
+    if(reason||pending||!valid)return;
+    const success=await command(`axes/${axis.id}/${voltage?'voltage':'move'}`,voltage?{voltage_v:numeric}:{distance_steps:numeric});
+    if(success)await command('readings');
+  }
+  return <div className="hardware-results physical-axis-control"><h3>Move a motor or scanner</h3>
+    <label className="field"><span>Physical channel</span><select aria-label="Physical motor or scanner" value={axis.id} disabled={pending||status.scan_active} onChange={e=>{setSelected(e.target.value);setValue('');}}>{status.axes.map(a=><option key={a.id} value={a.id}>{a.id} · {a.unit==='V'?'Piezo / scanner':'Step motor'} · channel {a.channel}</option>)}</select></label>
+    <div className="physical-axis-facts"><div><span>Controller</span><strong>{controller?.serial??'—'} · {controller?.driver.replace('Kinesis','')??'—'}</strong></div><div><span>Current readback</span><strong>{reading?`${reading.value.toFixed(voltage?3:0)} ${axis.unit}`:'Read signals'}</strong></div><div><span>Maximum change per command</span><strong>{axis.max_increment} {axis.unit}</strong></div></div>
+    {voltage&&<p>Manual command envelope: {minimum}–{maximum} V. Selected controller range: {reading?.selected_voltage_range_v??'—'} V. Input source: {reading?.voltage_source?.join(' + ')??'Read signals'}. Command voltage is not a measured displacement.</p>}
+    {!voltage&&<p>Commands use signed integer controller steps. Their distance and direction depend on the verified actuator calibration.</p>}
+    <form className="hardware-axis" onSubmit={submit}><label className="field"><span>{voltage?'Requested absolute voltage (V)':'Relative motor steps'}</span><input aria-label="Physical command value" type="number" required step={voltage?'any':1} min={minimum} max={maximum} value={value} disabled={!!reason||pending} onChange={e=>setValue(e.target.value)}/></label><button className="button primary" disabled={!!reason||pending||!valid}>{voltage?'Set voltage':'Move by steps'}</button></form>
+    {reason&&<p className="physical-readonly" role="status">{reason}</p>}
+    <p>Commands leave the controller’s range, input source, enable state and feedback mode unchanged. Motor stop is a best-effort request; piezo voltage is held.</p>
+  </div>;
+}
 
 /**
  * Display PyLabLib dependency/session status and explicitly requested hardware discovery,
@@ -13,7 +41,7 @@ type Readings = {source: string; axes: {id: string; value: number; unit: string;
  * launch; reading this panel never enumerates USB by itself. Physical gateway state stays
  * separate from the simulated scan worker.
  */
-export function HardwarePanel() {
+export function HardwarePanel({dedicated=false}:{dedicated?:boolean}) {
   const [status, setStatus] = useState<HardwareStatus | null>(null);
   const [readings, setReadings] = useState<Readings | null>(null);
   const [devices, setDevices] = useState<{serial: string; description: string}[] | null>(null);
@@ -35,13 +63,16 @@ export function HardwarePanel() {
    */
   async function command(action: string, body?: unknown) {
     setPending(true); setError('');
+    let success=false;
     try {
       const response = await api<Readings & {devices?: {serial: string; description: string}[]}>(`/hardware/${action}`, {method: 'POST', ...(body ? {body: JSON.stringify(body)} : {})});
       if (response.source) setReadings(response);
       if (response.devices) setDevices(response.devices);
       if (action === 'disconnect') setReadings(null);
+      success=true;
     } catch (e) { setError((e as Error).message); }
     finally { await refresh().catch(() => {}); setPending(false); }
+    return success;
   }
   const enabled = !!status?.enabled;
   return <section className="card diagnostics-card hardware-panel">
@@ -61,6 +92,7 @@ export function HardwarePanel() {
     {(error || status?.fault) && <p role="alert" className="hardware-error">{error || status?.fault}</p>}
     {devices && <div className="hardware-results"><h3>Discovered controllers</h3>{devices.length ? devices.map(d => <p key={d.serial}>{d.serial} · {d.description}</p>) : <p>No controllers found.</p>}</div>}
     {readings && <div className="hardware-results"><h3>Controller replies</h3><p>Steps and commanded voltages do not establish calibrated tip displacement.</p><div className="table-scroll"><table><thead><tr><th>AXIS</th><th>VALUE</th><th>READBACK</th><th>STATUS</th></tr></thead><tbody>{readings.axes.map(a => <tr key={a.id}><td>{a.id}</td><td>{a.value} {a.unit}</td><td>{a.readback_kind.replaceAll('_', ' ')}</td><td>{a.status.join(', ') || 'No status flags'}</td></tr>)}</tbody></table></div>{Object.entries(readings.detectors).map(([id, d]) => <div key={id}><h3>{id} · {d.mode}</h3><p>{Object.entries(d.signals_v).map(([k,v]) => `${k}: ${v.toFixed(4)} V`).join(' · ')}</p></div>)}</div>}
-    {enabled && status?.connected && !status.scan_active && status.axes.some(a => a.writable) && <div className="hardware-results"><h3>Manual controller commands</h3><p>Use only after the profile's limits and probe clearance have been verified. These commands do not run force feedback.</p>{status.axes.filter(a => a.writable).map(axis => <form className="hardware-axis" key={axis.id} onSubmit={async e => { e.preventDefault(); const value = Number(values[axis.id]); await command(`axes/${axis.id}/${axis.unit === 'V' ? 'voltage' : 'move'}`, axis.unit === 'V' ? {voltage_v:value} : {distance_steps:value}); if (status.connected) await command('readings'); }}><label className="field"><span>{axis.id} · {axis.unit === 'V' ? 'absolute voltage' : 'relative steps'}</span><input type="number" required step={axis.unit === 'steps' ? 1 : 'any'} min={axis.unit === 'V' ? axis.minimum : -axis.max_increment} max={axis.unit === 'V' ? axis.maximum : axis.max_increment} value={values[axis.id] ?? ''} onChange={e => setValues({...values, [axis.id]:e.target.value})}/></label><button className="button secondary" disabled={pending || !!status.fault}>Send command</button></form>)}</div>}
+    {dedicated&&status&&<PhysicalAxisCommands status={status} readings={readings} pending={pending} command={command}/>}
+    {!dedicated&&enabled && status?.connected && !status.scan_active && status.axes.some(a => a.writable) && <div className="hardware-results"><h3>Manual controller commands</h3><p>Use only after the profile's limits and probe clearance have been verified. These commands do not run force feedback.</p>{status.axes.filter(a => a.writable).map(axis => <form className="hardware-axis" key={axis.id} onSubmit={async e => { e.preventDefault(); const value = Number(values[axis.id]); const success=await command(`axes/${axis.id}/${axis.unit === 'V' ? 'voltage' : 'move'}`, axis.unit === 'V' ? {voltage_v:value} : {distance_steps:value}); if (success&&status.connected) await command('readings'); }}><label className="field"><span>{axis.id} · {axis.unit === 'V' ? 'absolute voltage' : 'relative steps'}</span><input type="number" required step={axis.unit === 'steps' ? 1 : 'any'} min={axis.unit === 'V' ? axis.minimum : -axis.max_increment} max={axis.unit === 'V' ? Math.min(axis.maximum,status.manual_voltage_limit_v) : axis.max_increment} value={values[axis.id] ?? ''} onChange={e => setValues({...values, [axis.id]:e.target.value})}/></label><button className="button secondary" disabled={pending || !!status.fault}>Send command</button></form>)}</div>}
   </section>;
 }

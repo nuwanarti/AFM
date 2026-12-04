@@ -37,7 +37,7 @@ def main():
         if not args.hardware_profile:
             parser.error("--enable-hardware requires --hardware-profile")
         from afm.hardware_config import HardwareProfile
-        HardwareProfile.model_validate_json(args.hardware_profile.read_text(encoding="utf-8"))
+        HardwareProfile.model_validate_json(args.hardware_profile.read_text(encoding="utf-8-sig"))
         os.environ["AFM_ENABLE_HARDWARE"] = "1"
         os.environ["AFM_HARDWARE_PROFILE"] = str(args.hardware_profile.resolve())
     elif args.hardware_profile:
