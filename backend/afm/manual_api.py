@@ -9,12 +9,14 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .manual import ManualController,ManualSettings,ManualMove,ManualPoint,plot_samples
 from .manual_store import ManualStore
 from .instruments import InstrumentFault
+from .web_access import external_origin as validate_external_origin
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
-def create_app(data_dir=None):
-    """Build a separate simulation-only service and database for explicit manual positioning."""
+def create_app(data_dir=None,*,external_origin=None):
+    """Build an independent simulation-only GUI, optionally admitting one private HTTPS origin."""
+    trusted_origin,trusted_hostname=validate_external_origin(external_origin or os.environ.get('AFM_MANUAL_EXTERNAL_ORIGIN'))
     controller=ManualController(ManualStore(data_dir or os.environ.get('AFM_MANUAL_DATA_DIR',ROOT/'data'/'manual')))
 
     @asynccontextmanager
@@ -26,13 +28,16 @@ def create_app(data_dir=None):
 
     app=FastAPI(title='AFM Manual Control',version='0.1.0',lifespan=lifespan)
     app.state.manual=controller
-    app.add_middleware(TrustedHostMiddleware,allowed_hosts=['127.0.0.1','localhost','testserver'])
+    hosts=['127.0.0.1','localhost','testserver']
+    if trusted_hostname:hosts.append(trusted_hostname)
+    app.add_middleware(TrustedHostMiddleware,allowed_hosts=hosts)
 
     @app.middleware('http')
     async def local_origin(request:Request,call_next):
-        """Accept writes only from the local manual GUI and disable stale state caching."""
+        """Accept local or explicitly configured private HTTPS writes and disable stale caching."""
         origin=request.headers.get('origin')
         allowed={f"http://{request.headers.get('host')}",'http://127.0.0.1:5173','http://localhost:5173'}
+        if trusted_origin:allowed.add(trusted_origin)
         if request.method not in {'GET','HEAD','OPTIONS'} and origin and origin not in allowed:
             return JSONResponse({'detail':'Requests must originate from the local manual application.'},status_code=403)
         response=await call_next(request)

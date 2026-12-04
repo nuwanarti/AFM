@@ -34,6 +34,8 @@ The configured hostname and HTTPS browser/WebSocket origin are admitted alongsid
 
 Run `Start-Manual-AFM.ps1` or `python start_manual.py --open`, then open **http://127.0.0.1:8766/**. Select coarse motor, intermediate piezo or fine scanner, choose X/Y/Z and make relative moves. Record each point by manually approaching, holding and retracting, then save it. Force, total Z and probe temperature plot together; CSV and SVG exports are included. This independent simulation does not change the existing interface or connect hardware. See [MANUAL_CONTROL.md](MANUAL_CONTROL.md) for the workflow and code flow.
 
+If the default port is occupied by other instrument software, select a free port, for example `python start_manual.py --port 8767`. For a separate private HTTPS proxy, also pass its exact origin, such as `--external-origin https://lab-computer.example-tailnet.ts.net:8443`. This setting is independent of the automated application and adds no public authentication system.
+
 ## First experiment
 
 1. Choose a virtual sample and acquisition method. A single curve is the quickest check.
