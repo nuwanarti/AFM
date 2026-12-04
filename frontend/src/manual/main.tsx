@@ -48,7 +48,9 @@ function ManualApp() {
   const pointStages=decorateInteraction(state?.trace??[]);
   const ready=!!state?.capturing&&!state.motion&&!state.reading.contact&&pointStages.some(s=>s.event==='snap_in')&&pointStages.some(s=>s.event==='pull_off')&&pointStages.some(s=>s.reading.contact&&s.reading.force_nn>0);
   const trace=selected?.trace??state?.trace??[];
-  return <div className="manual-shell"><header className="manual-header"><div><p>AFM / THREE-STAGE PRACTICE</p><h1>Manual control</h1></div><div><span className="manual-badge">Simulation only</span><a href="http://127.0.0.1:8765/" target="_blank" rel="noreferrer">Automated workspace ↗</a></div></header>
+  // Open the paired workspace on this instrument computer when viewing it remotely.
+  const automatedWorkspace=`${location.protocol}//${location.hostname}${location.protocol==='https:'?'':':8765'}/`;
+  return <div className="manual-shell"><header className="manual-header"><div><p>AFM / THREE-STAGE PRACTICE</p><h1>Manual control</h1></div><div><span className="manual-badge">Simulation only</span><a href={automatedWorkspace} target="_blank" rel="noreferrer">Automated workspace ↗</a></div></header>
     <div className="manual-intro">You control every move. Position X/Y, record a point, approach and retract Z, then save.</div>
     {!connected&&<div className="manual-alert">Connecting to the manual service. Movement controls are disabled.</div>}
     {error&&<div className="manual-alert" role="alert">{error}</div>}
