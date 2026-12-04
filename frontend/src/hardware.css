@@ -23,5 +23,6 @@
 .physical-axis-facts span { display:block; font-size:11px; color:#69756e; margin-bottom:6px; }
 .physical-axis-facts strong { font-size:13px; font-weight:600; }
 .physical-readonly { padding:12px 15px; border-left:3px solid #b78a45; background:#faf6ed; }
+.physical-targets { display:flex; flex-wrap:wrap; gap:8px; }
 @media(max-width:900px) { .physical-reference-grid { grid-template-columns:1fr; gap:8px; } }
 @media(max-width:650px) { .hardware-panel .panel-heading { flex-wrap:wrap; gap:12px; } .hardware-facts { gap:18px; } .hardware-axis { flex-wrap:wrap; } }

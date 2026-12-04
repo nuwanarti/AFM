@@ -17,6 +17,13 @@ function PhysicalAxisCommands({status,readings,pending,command}:{status:Hardware
   const minimum=voltage?axis.minimum:-axis.max_increment;
   const reason=!status.connected?'Connect controllers and read signals first.':status.fault?'Resolve the reported communication fault before moving.':status.scan_active?'A physical acquisition owns the controllers.':!axis.writable?'Read-only channel: its actuator mapping, travel limits and probe clearance must be verified before writes are enabled.':!reading?'Read signals before sending a command.':'';
   const numeric=Number(value),valid=value.trim()!==''&&Number.isFinite(numeric)&&numeric>=minimum&&numeric<=maximum&&(!voltage?Number.isInteger(numeric):!!reading&&Math.abs(numeric-reading.value)<=axis.max_increment+1e-10);
+  const nextMinimum=reading?Math.max(minimum,reading.value-axis.max_increment):minimum;
+  const nextMaximum=reading?Math.min(maximum,reading.value+axis.max_increment):maximum;
+  /** Fill a bounded target relative to the latest controller readback; sending remains explicit. */
+  function prepareVoltage(direction:number) {
+    if(reason||pending||!reading)return;
+    setValue(Math.max(minimum,Math.min(maximum,reading.value+direction*axis.max_increment)).toFixed(12));
+  }
   /** Submit once; only a successful command triggers fresh physical readbacks. Never retry a failed write. */
   async function submit(event:React.FormEvent) {
     event.preventDefault();
@@ -30,6 +37,7 @@ function PhysicalAxisCommands({status,readings,pending,command}:{status:Hardware
     {voltage&&<p>Manual command envelope: {minimum}–{maximum} V. Selected controller range: {reading?.selected_voltage_range_v??'—'} V. Input source: {reading?.voltage_source?.join(' + ')??'Read signals'}. Command voltage is not a measured displacement.</p>}
     {!voltage&&<p>Commands use signed integer controller steps. Their distance and direction depend on the verified actuator calibration.</p>}
     <form className="hardware-axis" onSubmit={submit}><label className="field"><span>{voltage?'Requested absolute voltage (V)':'Relative motor steps'}</span><input aria-label="Physical command value" type="number" required step={voltage?'any':1} min={minimum} max={maximum} value={value} disabled={!!reason||pending} onChange={e=>setValue(e.target.value)}/></label><button className="button primary" disabled={!!reason||pending||!valid}>{voltage?'Set voltage':'Move by steps'}</button></form>
+    {voltage&&reading&&<><div className="physical-targets"><button className="button secondary" disabled={!!reason||pending||reading.value<=minimum} onClick={()=>prepareVoltage(-1)}>Prepare −{axis.max_increment} V</button><button className="button secondary" disabled={!!reason||pending||reading.value>=maximum} onClick={()=>prepareVoltage(1)}>Prepare +{axis.max_increment} V</button></div><p>Next target: {nextMinimum.toFixed(4)}–{nextMaximum.toFixed(4)} V from the latest readback. Prepare fills the field; press Set voltage to apply it. Controller readbacks may be quantized, so use the latest value for each change.</p>{value.trim()!==''&&!valid&&!reason&&<p role="status">Enter a finite target within this interval, then press Set voltage.</p>}</>}
     {reason&&<p className="physical-readonly" role="status">{reason}</p>}
     <p>Commands leave the controller’s range, input source, enable state and feedback mode unchanged. Motor stop is a best-effort request; piezo voltage is held.</p>
   </div>;

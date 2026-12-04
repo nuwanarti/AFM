@@ -290,6 +290,31 @@ def test_unsuitable_controller_range_is_rejected_without_adjusting_settings(gate
     assert piezo.sources==['software']
 
 
+def test_repeated_small_voltage_targets_use_quantized_readback():
+    """Allow floating subtraction noise while rejecting changes beyond the actual readback envelope."""
+    profile=deepcopy(PROFILE)
+    profile['axes'][2]['max_increment']=0.1
+    module=FakeThorlabs()
+    communication=ThorlabsCommunication(HardwareProfile.model_validate(profile),enabled=True,module_loader=lambda:module)
+    try:
+        communication.connect()
+        piezo=module.devices['71000001']
+        def quantized(voltage,units='V',channel=None):
+            """Emulate the KPZ 16-bit command counter without physical hardware."""
+            piezo.calls.append(('voltage',voltage,channel))
+            piezo.positions[channel]=int(voltage/75*32767)*75/32767
+        piezo.set_output_voltage=quantized
+        for _ in range(5):
+            current=piezo.positions[1]
+            result=communication.set_voltage('fine_x',current+0.1)
+            assert 0<result['value']-current<=0.1+1e-10
+        count=sum(call[0]=='voltage' for call in piezo.calls)
+        with pytest.raises(ValueError,match='increment'):
+            communication.set_voltage('fine_x',piezo.positions[1]+0.100001)
+        assert sum(call[0]=='voltage' for call in piezo.calls)==count
+    finally:communication.disconnect()
+
+
 def test_read_only_profile_disconnect_does_not_send_motor_stops():
     """Closing an inspection-only session changes neither motor motion nor piezo output."""
     profile=deepcopy(PROFILE)

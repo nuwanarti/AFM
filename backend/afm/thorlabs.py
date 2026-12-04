@@ -329,7 +329,9 @@ class ThorlabsCommunication:
                 raise ValueError(f"Manual voltage exceeds the profile limit of {self.profile.manual_voltage_limit_v:g} V.")
             try:
                 before = self._read_axis(axis, config, device)
-                if abs(voltage_v - before["value"]) > axis.max_increment:
+                # Ignore floating-point subtraction noise, not controller quantization
+                # or a genuinely larger requested change.
+                if abs(voltage_v - before["value"]) > axis.max_increment + 1e-10:
                     raise ValueError("Voltage change exceeds the configured increment limit.")
                 kwargs = {"channel": axis.channel}
                 if "enabled" not in before["status"] or "closed_loop" in before["status"]:

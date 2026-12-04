@@ -7,6 +7,8 @@ The tab offers explicit discovery, connection, signal reads, disconnect and best
 ## Voltage review
 
 - The supplied EDU-AFM manual, MTN008707-D02 Revision G, section 6.6.1 (printed page 52, PDF page 59), specifies **75 V** as the default output range and says 100/150 V is unsuitable for the **MAX311D(/M)** stage.
+- The installed platform was subsequently identified as **NanoMax 300**, with three **DRV208** screw actuators. The [manufacturer's MAX300 manual](https://thin01mstroc282prod.dxcloud.episerver.net/globalassets/items/m/md/mdt/mdt630b/10997-d02.pdf), 10997-D02 Rev. 29, section 6.1, specifies a **75 V nominal maximum piezo input**. Manual piezo control remains limited to **0–15 V**, with a **0.1 V maximum requested change per command**.
+- DRV208 screw motors accept step commands through a separate stepper controller. Their actuator travel is not a safe stage envelope: the NanoMax limits travel to 4 mm total. The manual requires the correct NanoMax/DRV208 actuator profile and warns that these drives have no forward limit switch. Leave screw writes disabled until controller-channel routing, stage-specific limits and the position reference are established. Do not home automatically.
 - The KPZ101's **±15 V supply rails** are different from its high-voltage piezo output. The [manufacturer's KPZ101 specifications](https://www.thorlabs.com/catalogpages/Obsolete/2024/KPZ101.pdf) list output capability up to 150 V and the separate power-supply requirements. Controller capacity does not establish an attached stage's rating.
 - `HardwareProfile.manual_voltage_limit_v` defaults to **15 V**, accepts a positive finite ceiling no greater than 75 V, and limits manual voltage commands even when an axis has a wider envelope. Supply the actual verified stage envelope for every axis. A lower applicable actuator limit takes precedence.
 - Manual output requests additionally require a controller range no greater than 75 V, an enabled open-loop channel, software-only input source, the axis's absolute bounds and its maximum per-command increment. The software refuses incompatible settings instead of changing them.
@@ -32,7 +34,11 @@ Profiles saved with or without a UTF-8 BOM are accepted. Startup loads the profi
 
 The Python suite passed all 102 tests locally and on the lab computer. TypeScript validation, the production build and all 12 frontend data checks passed. The lab browser connected to the three KPZ101 channels and the KPA101 detector through PyLabLib. Readbacks reported zero commanded piezo voltage, with the controller range and software input source exposed in the interface.
 
-The installed profile remains read-only because the mechanical stage model and actuator limits have not been established. No physical voltage change or motor movement was performed. Real motion and force feedback remain unvalidated. The H1600 Cam image is available locally in S-eye; it is not streamed by this application.
+During initial connection validation, the installed profile was read-only while the stage model was unknown. No physical voltage change or motor movement was performed. Real motion and force feedback remain unvalidated. The H1600 Cam image is available locally in S-eye; it is not streamed by this application.
+
+After the user identified the NanoMax 300 and confirmed that the cantilever is detached and the bed is lowered, the piezo profile can be commissioned for native voltage commands within the bounds above. This does not enable physical force-volume scans or establish displacement calibration. The DRV208 model identification does not establish its BSC203 channel-to-axis mapping.
+
+**Setting a voltage:** connect, read signals and select a piezo channel. Enter an absolute target within 0.1 V of the latest readback, or use **Prepare +0.1 V / Prepare −0.1 V** to fill it. Press **Set voltage** to send one command. Prepare never sends a hardware command. Readbacks are quantized by the controller; use their actual value for the next increment. Python tolerates only floating-point arithmetic noise at the increment boundary and still rejects larger changes.
 
 ## Function flow
 
