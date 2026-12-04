@@ -1,5 +1,17 @@
 # Validation record
 
+## Lab deployment and private HTTPS — 4 December 2026
+
+All **96 backend tests passed** both locally and on the lab Windows computer. The final lab run, after installing the WebSocket transport, passed in 42.44 seconds. Starlette reported one TestClient/httpx deprecation warning. The existing React source and compiled interfaces were unchanged.
+
+A fresh project virtual environment was installed from the public Git repository. The automated application runs as an independent Windows startup task, bound to loopback, behind private Tailscale Serve HTTPS. The configured exact hostname and HTTPS origin allow both browser writes and encrypted live WebSocket connections. The service remained available after the deployment SSH commands finished. Startup is configured but a reboot was not performed. The separate manual-control service was not started; its default port belongs to another instrument application on this computer.
+
+A 4 × 4 simulated force-volume run completed through the deployed HTTP API: all 16 curves were stored, the first curve retained 204 samples, and CSV ZIP plus HDF5 exports succeeded. A separate single curve was started and completed through the deployed browser interface over HTTPS. Its saved run and two consecutive live WebSocket frames were then verified through the private HTTPS address. The browser displayed the force, Z and thermal plots with contact-stage annotations. Fresh-install testing exposed the missing optional WebSocket transport; `requirements.txt` now requests `uvicorn[standard]` so new installations include it.
+
+The explicit read-only PyLabLib/APT probe successfully queried all seven detected controllers: three KPZ101 piezo controllers, one KPA101 quadrant detector, two KSG101 strain-gauge controllers and one BSC203 stepper controller. KSG101 checks were identity-only. The KPZ status request uses the full status-update command `0x0660`. The BSC203 responded at rack motherboard destination `0x11`; its reported chassis serial differs from its USB serial, and both are retained in the private probe result without asserting an axis identity.
+
+The deployed web application remains simulation-only. No physical movement, piezo output change, automatic approach or material scan was performed. These results establish USB communication and software deployment, not axis mapping, force/displacement calibration, closed-loop timing or thermal measurement accuracy. Device serials, local configuration, deployment logs and SSH credentials are excluded from the public repository.
+
 ## CLI and file commissioning — 1 December 2026
 
 All **85 backend tests passed** on Windows/Python 3.12.3, including 11 new CLI/protocol checks and two additional final-readback failure checks. The command tests cover the supplied KPA SUM scaling endpoints, per-model read-only query allowlists, cleanup after timeout, hardware/motion/STOP gates, malformed and BOM JSON files, stale initial position rejection, bounded step/voltage commands, cached replies and interrupted-ID rejection. A 4 × 4 simulated force volume completed through the file dispatcher with SQLite and CSV ZIP output. An explicit hardware single curve completed through the real acquisition adapter against fake USB drivers, with no simulation fallback. Wrong motor-counter and voltage readbacks latch faults without retrying commands.
