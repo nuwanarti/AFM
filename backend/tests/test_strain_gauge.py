@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from afm.hardware_config import HardwareProfile
+from afm.hardware_config import HardwareProfile, SensorZeroCommand
 from afm.instruments import InstrumentFault
 from afm.strain_gauge import query_payload, read_strain_gauge
 from afm.thorlabs import ThorlabsCommunication
@@ -142,3 +142,57 @@ def test_zero_transport_failure_never_retries(monkeypatch):
     with pytest.raises(InstrumentFault, match='no retry'):
         gateway.zero_strain_gauge('strain_x')
     assert sensor.calls.count(('zero_attempt',)) == 1
+
+
+def test_rezero_requires_explicit_request_and_observed_reference_reset(monkeypatch):
+    """An established reference can be replaced only explicitly, after observing the new zero cycle."""
+    gateway, library, sensor = sensor_gateway()
+    original_send, original_query = sensor.send_comm, sensor.query
+
+    def begin_zero(command, **kwargs):
+        """Emulate the controller entering zeroing with its previous reference cleared."""
+        original_send(command, **kwargs)
+        if command == 0x0658:
+            sensor.bits = (sensor.bits & ~0x10) | 0x20
+
+    def complete_zero(command, channel):
+        """Complete the zero cycle after the application has read its in-progress status."""
+        result = original_query(command, channel)
+        if command == 0x0660 and sensor.bits & 0x20:
+            sensor.bits = (sensor.bits & ~0x20) | 0x10
+        return result
+
+    sensor.send_comm, sensor.query = begin_zero, complete_zero
+    with pytest.raises(ValueError, match='already zeroed'):
+        gateway.zero_strain_gauge('strain_x')
+    library.devices['71000001'].positions[1] = .02
+    with pytest.raises(ValueError, match='0 V'):
+        gateway.zero_strain_gauge('strain_x', re_reference=True)
+    library.devices['71000001'].positions[1] = 0
+    monkeypatch.setattr('afm.thorlabs.time.sleep', lambda _: None)
+    result = gateway.zero_strain_gauge('strain_x', re_reference=True)
+    assert result['strain_gauges']['strain_x']['valid']
+    assert result['strain_gauges']['strain_x']['position_um'] == 0
+    assert sum(call[0] == 'send' and call[1] == 0x0658 for call in sensor.calls) == 1
+    assert not any(call[0] in ('move_by', 'voltage') for device in library.devices.values() for call in device.calls)
+
+
+def test_rezero_does_not_accept_old_zeroed_flag_as_completion(monkeypatch):
+    """A controller that never exposes a new zero cycle times out after one SET and latches a fault."""
+    gateway, _, sensor = sensor_gateway()
+    ticks = iter([0, 0, 21])
+    monkeypatch.setattr('afm.thorlabs.time.monotonic', lambda: next(ticks))
+    monkeypatch.setattr('afm.thorlabs.time.sleep', lambda _: None)
+    with pytest.raises(InstrumentFault, match='not verified within 20 seconds'):
+        gateway.zero_strain_gauge('strain_x', re_reference=True)
+    assert sum(call[0] == 'send' and call[1] == 0x0658 for call in sensor.calls) == 1
+    with pytest.raises(InstrumentFault, match='latched'):
+        gateway.move_relative('coarse_z', 1)
+
+
+def test_rezero_request_requires_a_real_boolean():
+    """JSON strings cannot accidentally opt into replacing an established zero reference."""
+    assert SensorZeroCommand().re_reference is False
+    assert SensorZeroCommand(re_reference=True).re_reference is True
+    with pytest.raises(ValidationError):
+        SensorZeroCommand(re_reference='false')

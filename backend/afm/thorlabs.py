@@ -428,11 +428,13 @@ class ThorlabsCommunication:
                 self._fault = f"{axis_id}: voltage communication failed; output unverified: {error}"
                 raise InstrumentFault(self._fault) from error
 
-    def zero_strain_gauge(self, controller_id):
+    def zero_strain_gauge(self, controller_id, *, re_reference=False):
         """Zero one explicitly permitted sensor once, with stationary motors and all mapped piezos at zero/open loop.
 
         Never change drive outputs or mode to satisfy this guard. Hold the shared I/O lock
         until the zero flag is verified, or latch a fault on an uncertain command outcome.
+        Replacing an existing reference needs explicit re_reference=True and an observed
+        new zero cycle, so an old zeroed flag cannot be mistaken for completion.
         """
         from .strain_gauge import read_strain_gauge
         with self._lock:
@@ -450,19 +452,21 @@ class ThorlabsCommunication:
                     raise ValueError('Sensor zeroing requires all mapped piezos at 0 V, open loop and software-only input.')
             device = self._devices[controller_id]
             before = read_strain_gauge(device)
-            if before['zeroed']:
+            if before['zeroed'] and not re_reference:
                 raise ValueError('This sensor is already zeroed; its existing reference is preserved.')
             if before['mode'] != 'position' or before['zeroing'] or before['full_scale_um'] <= 0:
                 raise ValueError('Sensor must be in position mode with a valid range and no zeroing in progress.')
             try:
                 device.send_comm(0x0658, param1=1)
                 deadline = time.monotonic() + 20
+                reference_reset_observed = not before['zeroed']
                 while time.monotonic() < deadline:
-                    time.sleep(.5)
                     result = read_strain_gauge(device)
-                    if result['valid']:
+                    reference_reset_observed |= result['zeroing'] or not result['zeroed']
+                    if reference_reset_observed and result['valid']:
                         self._events.append(f'{controller_id}: sensor reference zero verified; no drive change requested.')
                         return self.read()
+                    time.sleep(.25)
                 raise InstrumentFault('Sensor zero was not verified within 20 seconds; no retry sent.')
             except Exception as error:
                 self._fault = f'{controller_id}: sensor zero outcome unverified; no retry sent: {error}'

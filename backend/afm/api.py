@@ -12,7 +12,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .engine import ExperimentManager
 from .instruments import InstrumentFault
 from .models import CurveLabel, JogCommand, ScanConfig
-from .hardware_config import DetectorMode, DetectorPID, HardwareProfile, RelativeMove, VoltageCommand
+from .hardware_config import DetectorMode, DetectorPID, HardwareProfile, RelativeMove, VoltageCommand, SensorZeroCommand
 from .thorlabs import ThorlabsCommunication
 from .hardware_microscope import HardwareMicroscope
 from .physics import surface_at
@@ -200,9 +200,9 @@ def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, 
         return communication.configure_detector(controller_id, pid=command.model_dump())
 
     @application.post('/api/hardware/sensors/{controller_id}/zero')
-    def hardware_sensor_zero(controller_id: str):
+    def hardware_sensor_zero(controller_id: str, command: SensorZeroCommand | None = None):
         """Explicitly zero one commissioned sensor; the gateway verifies stationary zero-drive conditions."""
-        return communication.zero_strain_gauge(controller_id)
+        return communication.zero_strain_gauge(controller_id, re_reference=command.re_reference if command else False)
 
     @application.post("/api/hardware/detectors/{controller_id}/mode")
     def hardware_mode(controller_id: str, command: DetectorMode):

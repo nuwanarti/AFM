@@ -175,6 +175,11 @@ class DetectorPID(HardwareModel):
 class DetectorMode(HardwareModel):
     mode: Literal["monitor", "open_loop", "closed_loop", "auto_loop"]
 
+
+class SensorZeroCommand(HardwareModel):
+    """Require an explicit request before replacing an established sensor reference."""
+    re_reference: bool = Field(default=False, strict=True)
+
 class AxisCalibration(HardwareModel):
     """Map a calibrated coordinate in nm to one native controller channel."""
     axis: str

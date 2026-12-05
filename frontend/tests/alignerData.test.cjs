@@ -28,7 +28,7 @@ test('strain sensor shows signed measured units and reference state without repl
   assert.match(result, /-0\.0012/);
   assert.match(result, /-1\.2 nm/);
   assert.match(result, /Z · Zeroed/);
-  assert.match(result, /Existing zero reference preserved/);
+  assert.match(result, /Replace the existing sensor zero reference/);
   const empty = renderToStaticMarkup(React.createElement(StrainGaugePanel, props));
   assert.doesNotMatch(empty, /0\.0000/);
   assert.match(empty, /Position not referenced\/available/);
