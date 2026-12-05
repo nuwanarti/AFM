@@ -42,6 +42,9 @@ class AxisConfig(HardwareModel):
     maximum: float
     max_increment: float = Field(gt=0)
     writable: bool = False
+    write_lock_reason: str | None = Field(default=None, min_length=1, max_length=400)
+    manual_voltage_readback_tolerance_v: float | None = Field(default=None, gt=0, le=0.1)
+    manual_voltage_settle_s: float = Field(default=0, ge=0, le=2)
 
     @model_validator(mode="after")
     def valid_bounds(self):
@@ -51,6 +54,10 @@ class AxisConfig(HardwareModel):
         """
         if self.minimum >= self.maximum:
             raise ValueError("Axis minimum must be below maximum.")
+        if self.writable and self.write_lock_reason is not None:
+            raise ValueError("A writable axis cannot carry a write-lock reason.")
+        if self.unit != "V" and (self.manual_voltage_readback_tolerance_v is not None or self.manual_voltage_settle_s):
+            raise ValueError("Manual voltage verification settings apply only to voltage axes.")
         if self.unit == "steps" and any(v != int(v) for v in (self.minimum, self.maximum, self.max_increment)):
             raise ValueError("Step limits and increments must be whole numbers.")
         if self.unit == "V" and not (0 <= self.minimum < self.maximum <= 150):

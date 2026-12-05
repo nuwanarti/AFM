@@ -235,19 +235,119 @@ def test_motor_wrong_final_counter_latches_fault_and_does_not_retry(gateway):
     assert communication.status()['fault']
 
 
-def test_wrong_voltage_readback_latches_fault_without_retry(gateway):
-    """An accepted write with unchanged readback must report an unverified output."""
-    communication, module = gateway
+def test_wrong_voltage_readback_latches_fault_without_retry(gateway,tmp_path):
+    """Retain the failed request, allow fresh reads and keep all further writes locked."""
+    communication,module=gateway
     communication.connect()
-    piezo = module.devices['71000001']
-    def ignored(voltage, **kwargs):
-        """Record one fake SET while deliberately not changing its command readback."""
-        piezo.calls.append(('ignored_voltage', voltage))
-    piezo.set_output_voltage = ignored
-    with pytest.raises(InstrumentFault, match='differs'):
-        communication.set_voltage('fine_x', 0.1)
-    assert sum(call[0] == 'ignored_voltage' for call in piezo.calls) == 1
+    piezo=module.devices['71000001']
+    def ignored(voltage,**kwargs):
+        """Record one SET without changing the fake output."""
+        piezo.calls.append(('ignored_voltage',voltage))
+    piezo.set_output_voltage=ignored
+    with pytest.raises(InstrumentFault,match='differs'):
+        communication.set_voltage('fine_x',0.1)
+    attempt=communication.status()['last_voltage_attempt']
+    assert attempt['requested_voltage_v']==0.1 and attempt['reported_voltage_v']==0
+    assert attempt['difference_v']==-0.1 and attempt['outcome']=='failed'
+    piezo.positions[1]=0.15
+    with TestClient(create_app(tmp_path,hardware=communication)) as client:
+        response=client.post('/api/hardware/readings')
+        assert response.status_code==200
+        assert next(a for a in response.json()['axes'] if a['id']=='fine_x')['value']==0.15
+        assert communication.status()['fault']
+        assert client.post('/api/hardware/axes/fine_x/voltage',json={'voltage_v':0.15}).status_code==409
+        assert sum(c[0]=='ignored_voltage' for c in piezo.calls)==1
+        communication.disconnect()
+        communication.connect()
+        assert communication.status()['last_voltage_attempt']==attempt
+
+
+def test_voltage_setter_value_error_latches_uncertain_output(gateway):
+    """An exception inside SET must not be mistaken for pre-command validation."""
+    communication,module=gateway
+    communication.connect()
+    piezo=module.devices['71000001']
+    def failed(voltage,**kwargs):
+        """Record one transport call and simulate its ambiguous failure."""
+        piezo.calls.append(('failed_set',voltage))
+        raise ValueError('Malformed response after SET')
+    piezo.set_output_voltage=failed
+    with pytest.raises(InstrumentFault,match='output unverified'):
+        communication.set_voltage('fine_x',0.1)
+    attempt=communication.status()['last_voltage_attempt']
+    assert attempt['outcome']=='failed' and attempt['reported_voltage_v'] is None
+    assert sum(c[0]=='failed_set' for c in piezo.calls)==1
     assert communication.status()['fault']
+
+
+def test_diagnostic_reads_cannot_bypass_acquisition_ownership(gateway):
+    """Inspection cannot inject read traffic into another thread's scan session."""
+    communication,_=gateway
+    communication.connect()
+    token=object()
+    communication.claim_scan(token)
+    owner=communication._scan_thread
+    communication._scan_thread=-1
+    try:
+        with pytest.raises(InstrumentFault,match='worker owns'):
+            communication.read(allow_fault=True)
+    finally:
+        communication._scan_thread=owner
+        communication.release_scan(token)
+
+
+def test_write_lock_reason_cannot_accompany_a_writable_axis():
+    """A diagnostic hold must never accompany an enabled write channel."""
+    config=deepcopy(PROFILE)
+    config['axes'][2]['write_lock_reason']='Voltage readback investigation.'
+    with pytest.raises(ValidationError,match='write-lock reason'):
+        HardwareProfile.model_validate(config)
+    config['axes'][2]['writable']=False
+    profile=HardwareProfile.model_validate(config)
+    assert profile.axes[2].write_lock_reason=='Voltage readback investigation.'
+
+
+def test_commissioned_manual_voltage_tolerance_still_rejects_larger_errors():
+    """An explicit monitor tolerance accepts the measured offset without hiding a larger discrepancy."""
+    profile=deepcopy(PROFILE)
+    profile['axes'][2].update(maximum=.3,max_increment=.1,manual_voltage_readback_tolerance_v=.03)
+    module=FakeThorlabs()
+    communication=ThorlabsCommunication(HardwareProfile.model_validate(profile),enabled=True,module_loader=lambda:module)
+    try:
+        communication.connect()
+        piezo=module.devices['71000001']
+        def offset(voltage,units='V',channel=None):
+            """Emulate a controller monitor with a small repeatable offset."""
+            piezo.calls.append(('voltage',voltage,channel))
+            piezo.positions[channel]=max(0,voltage-.02)
+        piezo.set_output_voltage=offset
+        assert communication.set_voltage('fine_x',.1)['value']==pytest.approx(.08)
+        assert communication.status()['last_voltage_attempt']['tolerance_v']==.03
+        piezo.set_output_voltage=lambda voltage,units='V',channel=None:piezo.positions.update({channel:voltage+.04})
+        with pytest.raises(InstrumentFault,match='differs'):
+            communication.set_voltage('fine_x',.15)
+        assert communication.status()['fault']
+    finally:communication.disconnect()
+
+
+def test_manual_monitor_tolerance_does_not_change_acquisition_verification():
+    """A manual-only allowance must not relax a claimed physical scan's validation."""
+    profile=deepcopy(PROFILE)
+    profile['axes'][2]['manual_voltage_readback_tolerance_v']=.03
+    module=FakeThorlabs()
+    communication=ThorlabsCommunication(HardwareProfile.model_validate(profile),enabled=True,module_loader=lambda:module)
+    token=object()
+    try:
+        communication.connect()
+        piezo=module.devices['71000001']
+        piezo.set_output_voltage=lambda voltage,units='V',channel=None:piezo.positions.update({channel:voltage-.02})
+        communication.claim_scan(token)
+        with pytest.raises(InstrumentFault,match='differs'):
+            communication.set_voltage('fine_x',.1)
+        assert communication.status()['last_voltage_attempt']['tolerance_v']<.005
+    finally:
+        communication.release_scan(token)
+        communication.disconnect()
 
 
 @pytest.fixture

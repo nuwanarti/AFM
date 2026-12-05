@@ -137,9 +137,10 @@ def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, 
     @application.post("/api/hardware/readings")
     def hardware_readings():
         """Explicitly poll connected physical axes and quadrant detectors through the
-        shared gateway lock. These readings do not replace simulated scan data.
+        shared gateway lock, including diagnostic reads that preserve a fault latch.
+        These readings do not replace simulated scan data or clear a write fault.
         """
-        return communication.read()
+        return communication.read(allow_fault=True)
 
     @application.post("/api/hardware/stop")
     def hardware_stop():

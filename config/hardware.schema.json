@@ -197,6 +197,41 @@
           "default": false,
           "title": "Writable",
           "type": "boolean"
+        },
+        "write_lock_reason": {
+          "anyOf": [
+            {
+              "maxLength": 400,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Write Lock Reason"
+        },
+        "manual_voltage_readback_tolerance_v": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 0.1,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Manual Voltage Readback Tolerance V"
+        },
+        "manual_voltage_settle_s": {
+          "default": 0,
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "title": "Manual Voltage Settle S",
+          "type": "number"
         }
       },
       "required": [

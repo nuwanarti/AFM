@@ -9,6 +9,7 @@ from importlib import metadata
 import math
 import sys
 import threading
+import time
 
 from .hardware_config import HardwareProfile
 from .instruments import InstrumentFault
@@ -56,6 +57,7 @@ class ThorlabsCommunication:
         self._events = deque(maxlen=40)
         self._scan_token = None
         self._scan_thread = None
+        self._last_voltage_attempt = None
 
     def status(self):
         # Metadata lookup does not import PyLabLib or open the FTDI driver.
@@ -78,6 +80,7 @@ class ThorlabsCommunication:
                         and self.profile.acquisition.enabled and self.profile.acquisition.manual_clearance_verified
                         and self.profile.acquisition.software_force_control_verified and not self._fault),
                     "scan_active": self._scan_token is not None,
+                    "last_voltage_attempt": dict(self._last_voltage_attempt) if self._last_voltage_attempt else None,
                     "manual_voltage_limit_v": self.profile.manual_voltage_limit_v if self.profile else 15,
                     "methods": ["constant_force", "constant_height", "force_distance", "force_volume", "single_curve"],
                     "controllers": [c.model_dump() for c in self.profile.controllers] if self.profile else [],
@@ -200,7 +203,7 @@ class ThorlabsCommunication:
         status = device.get_status(**kwargs)
         if config.driver == "KinesisPiezoController":
             value = device.get_output_voltage(units="V", **kwargs)
-            kind = "command_voltage"
+            kind = "controller_output_voltage"
             electrical = {"selected_voltage_range_v": device.get_voltage_range(**kwargs),
                           "voltage_source": list(device.get_voltage_source(**kwargs))}
         elif config.driver == "KinesisMotor":
@@ -227,14 +230,17 @@ class ThorlabsCommunication:
             self._fault = f"{axis.id}: readback failed; physical position unverified: {error}"
             raise InstrumentFault(self._fault) from error
 
-    def read(self):
+    def read(self, *, allow_fault=False):
         """Read every configured axis and named quadrant-detector signals, mode and PID
         under one serial lock. Return a hardware-source snapshot without inferring
         sample temperature. Latch failures and require reconnection before further
-        normal operations.
+        normal operations. Explicit diagnostic reads may preserve an existing fault
+        while obtaining fresh signals; they never release acquisition ownership.
         """
         with self._lock:
-            self._require_session()
+            if allow_fault and self._scan_token is not None and self._scan_thread != threading.get_ident():
+                raise InstrumentFault("The acquisition worker owns the controllers; diagnostic reads are unavailable.")
+            self._require_session(allow_fault=allow_fault)
             try:
                 configs = {c.id: c for c in self.profile.controllers}
                 axes = [self._read_axis(a, configs[a.controller], self._devices[a.controller]) for a in self.profile.axes]
@@ -327,6 +333,7 @@ class ThorlabsCommunication:
                 raise ValueError("Voltage is outside the configured envelope.")
             if self._scan_token is None and voltage_v > self.profile.manual_voltage_limit_v:
                 raise ValueError(f"Manual voltage exceeds the profile limit of {self.profile.manual_voltage_limit_v:g} V.")
+            attempt = None
             try:
                 before = self._read_axis(axis, config, device)
                 # Ignore floating-point subtraction noise, not controller quantization
@@ -343,15 +350,33 @@ class ThorlabsCommunication:
                     raise ValueError("Manual AFM control requires a controller range no greater than 75 V; verify the stage and controller settings.")
                 if voltage_v > selected_range:
                     raise ValueError("Voltage exceeds the controller's selected range.")
+                attempt = {"axis": axis_id, "requested_voltage_v": voltage_v,
+                    "before_voltage_v": before["value"], "reported_voltage_v": None,
+                    "difference_v": None, "outcome": "sending", "detail": None}
+                self._last_voltage_attempt = attempt
                 device.set_output_voltage(voltage_v, units="V", **kwargs)
+                # Commissioned manual channels may need their output monitor to settle.
+                # Acquisition retains its separate calibrated timing and strict check.
+                if self._scan_token is None and axis.manual_voltage_settle_s:
+                    time.sleep(axis.manual_voltage_settle_s)
                 result = self._read_axis(axis, config, device)
-                if abs(result['value'] - voltage_v) > device.get_voltage_range(**kwargs) / 32767 * 2:
-                    raise InstrumentFault('Piezo command-voltage readback differs from the requested value; output unverified.')
+                self._last_voltage_attempt.update(reported_voltage_v=result["value"],
+                    difference_v=result["value"]-voltage_v)
+                tolerance = device.get_voltage_range(**kwargs) / 32767 * 2
+                if self._scan_token is None and axis.manual_voltage_readback_tolerance_v is not None:
+                    tolerance = axis.manual_voltage_readback_tolerance_v
+                attempt.update(tolerance_v=tolerance)
+                if abs(result['value'] - voltage_v) > tolerance:
+                    raise InstrumentFault(f'Piezo voltage readback differs: requested {voltage_v:.6g} V, '
+                        f'controller reported {result["value"]:.6g} V; output unverified. No retry sent.')
+                self._last_voltage_attempt.update(outcome="within_readback_tolerance")
                 self._events.append(f"{axis_id}: set output to {voltage_v:g} V; displacement is uncalibrated.")
                 return result
-            except ValueError:
-                raise
             except Exception as error:
+                if isinstance(error, ValueError) and attempt is None:
+                    raise  # Validation failed before SET; no output was requested.
+                if attempt and attempt["outcome"] == "sending":
+                    attempt.update(outcome="failed", detail=str(error))
                 self._fault = f"{axis_id}: voltage communication failed; output unverified: {error}"
                 raise InstrumentFault(self._fault) from error
 

@@ -48,3 +48,13 @@ After the user identified the NanoMax 300 and confirmed that the cantilever is d
 4. `PhysicalAxisCommands` validates form values against the displayed envelope and increment, then sends one API request.
 5. `ThorlabsCommunication` serializes controller I/O, verifies write permission, source/mode/range and native limits, sends once and checks the final readback. It never retries a failed move or voltage command.
 6. Successful commands refresh physical readings; failures show the returned reason and any latched communication fault. Simulation data is never substituted for a physical reply.
+
+## Low-voltage commissioning on 5 December 2026
+
+At the user's request, each of the three KPZ101 piezos was tested with native PyLabLib voltage commands up to 0.3 V, using small increments and a final 0 V request. Raw SET packets and both output-voltage reply types were recorded privately. No range, input source, enable state or detector mode was changed. Screw motors were not moved.
+
+The returned voltage follows the targets but is not an exact digital echo. Immediate replies lag after a change. Later X/Y replies were typically about 0.02 V below the target, while Z was closer. This explains why an immediate comparison within two protocol counts can report a mismatch. The test establishes controller response, not independent electrical accuracy, force feedback or calibrated displacement.
+
+The commissioned manual profile is restricted to **0–0.3 V targets**, **0.05 V maximum requested change**, **0.25 s settling**, and an explicit **±0.03 V controller-readback tolerance**. These values apply to the tested manual range only. Profiles without this explicit allowance retain the strict protocol-count check. Physical acquisition always retains its separate strict check and is still disabled on the lab deployment. Do not extrapolate this low-voltage test to the generic 15 V ceiling.
+
+The interface retains the latest attempted target, reported value, difference and outcome across reconnects until another voltage attempt or a service restart. Diagnostic reads remain available during a fault and do not clear it or permit another write. A mismatch or uncertain transport failure sends no retry. A read-only axis can carry a specific `write_lock_reason`; the schema rejects that reason on a writable axis.
