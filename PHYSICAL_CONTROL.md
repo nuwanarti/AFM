@@ -69,6 +69,16 @@ Every writable `KinesisMotor` axis now requires a `motor_reference` in its profi
 
 `nominal_steps_per_um` enables micrometre input and display while the API continues to send integer native steps. The private NanoMax profile uses 819.2 nominal steps/µm and a 10 µm backlash margin. Turning a rear knob manually invalidates the reference even if the controller retains its homed flag; re-reference afterward. Vendor applications can reload different settings; the guard refuses such settings rather than treating an old counter as trustworthy. Global Kinesis profile associations are not modified by the app. Physical force-feedback scans remain disabled until separately calibrated and validated.
 
+## Position-aligner grid
+
+**Physical control → Position aligner** displays each configured KPA101 as a square voltage grid with a centre cross and a measured X/Y marker. The marker uses `signals_v.xdiff` and `signals_v.ydiff`; the controller's `xpos` and `ypos` position-demand outputs are separate signals. SUM is displayed numerically as the total light signal. The protocol definitions are in the supplied KPA manual, Quad_Readings (Issue 37, pages 331–332).
+
+Select ±0.02, ±0.1, ±1 or ±10 V to change the display range only. Positive X points right and positive Y points up; the grid preserves the gateway's PyLabLib X convention. This is a detector-voltage display, not a calibrated beam or stage displacement. Small differences alone do not prove alignment, especially when SUM is low. No optical validity threshold is assumed.
+
+**Read signals** updates the grid once. **Start live readout** requests the existing read-only hardware snapshot, then waits two seconds after each reply before the next request. It checks connection, fault and acquisition ownership before every read; polling pauses during explicit commands and when the page is hidden. Manual commands wait for an in-flight read before submitting. A failed read stops monitoring without retrying. Navigating away stops polling; returning requires explicitly starting it again. The gateway still serializes and checks all physical I/O.
+
+The grid shows the reply timestamp and marks data older than six seconds as stale. Stopped, failed or disconnected monitoring retains a visibly muted last marker; missing or nonfinite X/Y signals draw no marker. Out-of-range values are clipped at the selected grid boundary with an explicit notice. Starting this view never changes controller output, mode, PID, voltage range or connection state. The live option reads all mapped axes and detectors through the existing endpoint and does not enable physical scanning.
+
 ## Fine scanner labels
 
 The live profile's `piezo_x`, `piezo_y` and `piezo_z` channels use the KPZ101 voltage drivers for fine piezo positioning. The dropdown labels these **Fine scanner (piezo)**. They are the existing voltage channels, not three additional motors. NanoMax piezo motion is described in section 3.4 of the manufacturer's manual. USB discovery on 5 December found three KPZ101 drivers, the BSC203 screw controller, two KSG101 sensors and the KPA101 detector; it did not identify a separate Thorlabs piezo-motor controller. This inventory does not rule out additional equipment connected by another interface.

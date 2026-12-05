@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Cable, RefreshCw, ShieldCheck } from 'lucide-react';
 import { api } from './api';
 import { motorSteps, stepMoveBounds } from './motorControl';
+import { PositionAligner } from './PositionAligner';
+import type { AlignerReading } from './alignerData';
 import './hardware.css';
 
 type Axis = {id: string; controller:string; channel:number; unit: 'steps' | 'V'; minimum: number; maximum: number; max_increment: number; writable: boolean; write_lock_reason?:string|null; manual_voltage_readback_tolerance_v?:number|null; manual_voltage_settle_s?:number;nominal_steps_per_um?:number|null;motor_reference?:{backlash_steps:number}|null};
 type VoltageAttempt = {axis:string;requested_voltage_v:number;before_voltage_v:number;reported_voltage_v:number|null;difference_v:number|null;tolerance_v?:number;outcome:string;detail:string|null};
 type HardwareStatus = {library: string; library_version: string | null; enabled: boolean; configured: boolean; connected: boolean; fault: string | null; scan_active: boolean; hardware_scanning_available:boolean; manual_voltage_limit_v:number; last_voltage_attempt?:VoltageAttempt|null; controllers:{id:string;serial:string;driver:string}[]; axes: Axis[]; events: string[]};
-type Readings = {source: string; axes: {id: string; value: number; unit: string; readback_kind: string; status: string[]; selected_voltage_range_v?:number;voltage_source?:string[]}[]; detectors: Record<string, {signals_v: Record<string, number>; mode: string; pid: Record<string, number>}>};
+type Readings = {source: string; axes: {id: string; value: number; unit: string; readback_kind: string; status: string[]; selected_voltage_range_v?:number;voltage_source?:string[]}[]; detectors: Record<string, AlignerReading & {pid: Record<string, number>}>};
 
 /** Select one physical channel and submit explicit native-unit commands within server-enforced limits. */
 function PhysicalAxisCommands({status,readings,pending,command}:{status:HardwareStatus;readings:Readings|null;pending:boolean;command:(action:string,body?:unknown)=>Promise<boolean>}) {
@@ -72,6 +74,11 @@ export function HardwarePanel({dedicated=false}:{dedicated?:boolean}) {
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
+  const [liveReadout, setLiveReadout] = useState(false);
+  const [readAt, setReadAt] = useState<number | null>(null);
+  const [readError, setReadError] = useState('');
+  const pendingRef = useRef(false);
+  const pollInFlight = useRef<Promise<void> | null>(null);
   /**
    * Read gateway metadata and session state from /hardware/status without loading the
    * driver, polling controllers or changing their outputs.
@@ -79,6 +86,45 @@ export function HardwarePanel({dedicated=false}:{dedicated?:boolean}) {
   const refresh = () => api<HardwareStatus>('/hardware/status').then(setStatus);
   // Initial metadata read is passive; enumeration and connection require explicit button actions.
   useEffect(() => { refresh().catch(e => setError(e.message)); }, []);
+  /** Timestamp physical replies for the grid; no simulator values or synthetic centre are substituted. */
+  function acceptReadings(response: Readings) {
+    setReadings(response); setReadAt(Date.now()); setReadError('');
+  }
+  // Live reads are opt-in. One request at a time; stop on a fault/disconnect/scan and on navigation.
+  useEffect(() => {
+    if (!liveReadout) return;
+    if (!status?.connected || status.scan_active || status.fault) { setLiveReadout(false); return; }
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    /** Fetch a read-only snapshot after checking session ownership; never retry a failed hardware read. */
+    async function poll() {
+      if (disposed) return;
+      if (!document.hidden && !pendingRef.current && !pollInFlight.current) {
+        const request = (async () => {
+          try {
+            const session = await api<HardwareStatus>('/hardware/status');
+            if (disposed) return;
+            setStatus(session);
+            if (!session.connected || session.scan_active || session.fault) { setLiveReadout(false); return; }
+            if (pendingRef.current) return;
+            const response = await api<Readings>('/hardware/readings', {method: 'POST'});
+            if (!disposed) acceptReadings(response);
+          } catch (error) {
+            if (!disposed) {
+              setReadError((error as Error).message); setLiveReadout(false);
+              await refresh().catch(() => {});
+            }
+          }
+        })();
+        pollInFlight.current = request;
+        await request;
+        if (pollInFlight.current === request) pollInFlight.current = null;
+      }
+      if (!disposed) timer = setTimeout(poll, 2000);
+    }
+    timer = setTimeout(poll, 0);
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [liveReadout, status?.connected, status?.scan_active, !!status?.fault]);
   /**
    * Send one explicit hardware API action, display returned discovery/readback data or an
    * error, and refresh session/fault state afterward. Disable concurrent UI submissions
@@ -86,16 +132,21 @@ export function HardwarePanel({dedicated=false}:{dedicated?:boolean}) {
    * controller operations.
    */
   async function command(action: string, body?: unknown) {
+    if (pendingRef.current) return false;
+    pendingRef.current = true;
     setPending(true); setError('');
+    if (action === 'disconnect') setLiveReadout(false);
     let success=false;
     try {
+      // Finish the current read before an explicit command; polling cannot start another meanwhile.
+      await pollInFlight.current;
       const response = await api<Readings & {devices?: {serial: string; description: string}[]}>(`/hardware/${action}`, {method: 'POST', ...(body ? {body: JSON.stringify(body)} : {})});
-      if (response.source) setReadings(response);
+      if (response.source) acceptReadings(response);
       if (response.devices) setDevices(response.devices);
-      if (action === 'disconnect') setReadings(null);
+      if (action === 'disconnect') { setReadings(null); setReadAt(null); }
       success=true;
-    } catch (e) { setError((e as Error).message); }
-    finally { await refresh().catch(() => {}); setPending(false); }
+    } catch (e) { setError((e as Error).message); if (action === 'readings') { setReadError((e as Error).message); setLiveReadout(false); } }
+    finally { await refresh().catch(() => {}); pendingRef.current = false; setPending(false); }
     return success;
   }
   const enabled = !!status?.enabled;
@@ -115,9 +166,14 @@ export function HardwarePanel({dedicated=false}:{dedicated?:boolean}) {
     {!enabled && <p className="section-description">Simulation remains active. The hardware profile and launch option enable physical communication later; opening this page never searches for or connects to USB devices.</p>}
     {(error || status?.fault) && <p role="alert" className="hardware-error">{error || status?.fault}</p>}
     {status?.fault&&<p className="section-description">Read signals remains available for diagnosis. Reading does not clear the fault or permit another write.</p>}
+    {dedicated && status?.controllers.some(controller => controller.driver === 'KinesisQuadDetector') && <div className="hardware-results aligner-section">
+      <div className="aligner-toolbar"><div><h3>Position aligner</h3><p>Read-only detector view · live reads refresh 2 s after each reply and pause during commands or while this page is hidden.</p></div><button className="button secondary" disabled={!liveReadout && (pending || !status.connected || status.scan_active || !!status.fault)} onClick={() => {setReadError(''); setLiveReadout(value => !value);}}>{liveReadout ? 'Stop live readout' : 'Start live readout'}</button></div>
+      {readError && <p className="aligner-read-error" role="alert">{readError}</p>}
+      {status.controllers.filter(controller => controller.driver === 'KinesisQuadDetector').map(controller => <PositionAligner key={controller.id} id={controller.id} serial={controller.serial} reading={readings?.detectors[controller.id]} readAt={readAt} live={liveReadout && !pending && !status.scan_active} connected={status.connected} error={readError || status.fault || ''}/>)}
+    </div>}
     {status?.last_voltage_attempt&&<div className="hardware-results"><h3>Latest voltage request · {status.last_voltage_attempt.axis}</h3><div className="physical-axis-facts"><div><span>Requested target</span><strong>{status.last_voltage_attempt.requested_voltage_v.toFixed(6)} V</strong></div><div><span>Controller reported after request</span><strong>{status.last_voltage_attempt.reported_voltage_v===null?'Unavailable':`${status.last_voltage_attempt.reported_voltage_v.toFixed(6)} V`}</strong></div><div><span>Difference</span><strong>{status.last_voltage_attempt.difference_v===null?'Unavailable':`${status.last_voltage_attempt.difference_v.toFixed(6)} V`}</strong></div><div><span>Outcome</span><strong>{status.last_voltage_attempt.outcome.replaceAll('_',' ')}</strong></div></div><p>{status.last_voltage_attempt.detail||'Protocol readback agreement does not independently verify high voltage or stage displacement.'} This request record is retained across disconnect/reconnect until a new voltage request or service restart.</p></div>}
     {devices && <div className="hardware-results"><h3>Discovered controllers</h3>{devices.length ? devices.map(d => <p key={d.serial}>{d.serial} · {d.description}</p>) : <p>No controllers found.</p>}</div>}
-    {readings && <div className="hardware-results"><h3>Controller replies</h3><p>Steps and commanded voltages do not establish calibrated tip displacement.</p><div className="table-scroll"><table><thead><tr><th>AXIS</th><th>VALUE</th><th>READBACK</th><th>STATUS</th></tr></thead><tbody>{readings.axes.map(a => <tr key={a.id}><td>{a.id}</td><td>{a.value} {a.unit}</td><td>{a.readback_kind.replaceAll('_', ' ')}</td><td>{a.status.join(', ') || 'No status flags'}</td></tr>)}</tbody></table></div>{Object.entries(readings.detectors).map(([id, d]) => <div key={id}><h3>{id} · {d.mode}</h3><p>{Object.entries(d.signals_v).map(([k,v]) => `${k}: ${v.toFixed(4)} V`).join(' · ')}</p></div>)}</div>}
+    {readings && <div className="hardware-results"><h3>Controller replies</h3><p>Steps and commanded voltages do not establish calibrated tip displacement.</p><div className="table-scroll"><table><thead><tr><th>AXIS</th><th>VALUE</th><th>READBACK</th><th>STATUS</th></tr></thead><tbody>{readings.axes.map(a => <tr key={a.id}><td>{a.id}</td><td>{a.value} {a.unit}</td><td>{a.readback_kind.replaceAll('_', ' ')}</td><td>{a.status.join(', ') || 'No status flags'}</td></tr>)}</tbody></table></div>{Object.entries(readings.detectors).map(([id, d]) => <div key={id}><h3>{id} · {d.mode}</h3><p>{Object.entries(d.signals_v).map(([k,v]) => `${k}: ${typeof v === 'number' ? v.toFixed(4) : 'unavailable'} V`).join(' · ')}</p></div>)}</div>}
     {dedicated&&status&&<PhysicalAxisCommands status={status} readings={readings} pending={pending} command={command}/>}
     {!dedicated&&enabled && status?.connected && !status.scan_active && status.axes.some(a => a.writable) && <div className="hardware-results"><h3>Manual controller commands</h3><p>Use only after the profile's limits and probe clearance have been verified. These commands do not run force feedback.</p>{status.axes.filter(a => a.writable).map(axis => <form className="hardware-axis" key={axis.id} onSubmit={async e => { e.preventDefault(); const value = Number(values[axis.id]); const success=await command(`axes/${axis.id}/${axis.unit === 'V' ? 'voltage' : 'move'}`, axis.unit === 'V' ? {voltage_v:value} : {distance_steps:value}); if (success&&status.connected) await command('readings'); }}><label className="field"><span>{axis.id} · {axis.unit === 'V' ? 'absolute voltage' : 'relative steps'}</span><input type="number" required step={axis.unit === 'steps' ? 1 : 'any'} min={axis.unit === 'V' ? axis.minimum : -axis.max_increment} max={axis.unit === 'V' ? Math.min(axis.maximum,status.manual_voltage_limit_v) : axis.max_increment} value={values[axis.id] ?? ''} onChange={e => setValues({...values, [axis.id]:e.target.value})}/></label><button className="button secondary" disabled={pending || !!status.fault}>Send command</button></form>)}</div>}
   </section>;
