@@ -7,6 +7,7 @@ Tests inject a fake Thorlabs module; production always loads pylablib.devices.Th
 from collections import deque
 from importlib import metadata
 import math
+import struct
 import sys
 import threading
 import time
@@ -292,8 +293,10 @@ class ThorlabsCommunication:
             before = self._read_axis(axis, config, device)
             self._guard_motion_status(before["status"])
             target = before["value"] + distance_steps
-            if not axis.minimum <= target <= axis.maximum:
+            if not axis.minimum <= before['value'] <= axis.maximum or not axis.minimum <= target <= axis.maximum:
                 raise ValueError("Move would exceed the configured controller-step envelope.")
+            if config.driver == 'KinesisMotor':
+                self._guard_motor_reference(axis, config, device, before, target)
             try:
                 kwargs = {"channel": axis.channel}
                 if config.driver == "KinesisMotor":
@@ -318,6 +321,46 @@ class ThorlabsCommunication:
                     pass
                 self._fault = f"{axis_id}: motion failed; stop requested, physical position unverified: {error}"
                 raise InstrumentFault(self._fault) from error
+
+    def _guard_motor_reference(self, axis, config, device, before, target):
+        """Read reference, speed, software limits and backlash before each screw command.
+
+        Never home, enable or repair settings here. Refuse changed settings and retain
+        a backlash margin around the target. A malformed or lost reply latches a fault
+        before any motion SET is sent. Native counters do not measure stage travel.
+        """
+        reference = axis.motor_reference
+        if reference is None or not {'enabled', 'homed'}.issubset(before['status']):
+            raise ValueError('Screw motion requires a commissioned reference and an enabled, homed motor.')
+        channel = 1 if config.is_rack_system else axis.channel
+        values = {}
+        try:
+            for name, command, size, fmt in (
+                ('home', 0x0441, 14, '<HHii'), ('limits', 0x0424, 16, '<HHiiH'),
+                ('velocity', 0x0414, 14, '<iii'), ('backlash', 0x043B, 6, '<i'),
+            ):
+                reply = device.query(command, channel, dest=('channel', axis.channel))
+                if reply.messageID != command + 1 or len(reply.data) != size or struct.unpack_from('<H', reply.data)[0] != channel:
+                    raise ValueError('Malformed motor parameter reply: ' + name)
+                values[name] = struct.unpack_from(fmt, reply.data, 2)
+        except Exception as error:
+            self._fault = f'{axis.id}: reference read failed; no move sent: {error}'
+            raise InstrumentFault(self._fault) from error
+        direction, switch, home_velocity, offset = values['home']
+        if (direction, switch, offset) != (reference.home_direction, reference.home_limit_switch, reference.home_offset_steps):
+            raise ValueError('Motor homing settings changed; re-establish the commissioned reference before moving.')
+        if not 0 < home_velocity <= reference.max_home_velocity_native:
+            raise ValueError('Motor homing speed exceeds the commissioned limit.')
+        if values['limits'] != (reference.cw_hard_limit, reference.ccw_hard_limit, axis.maximum, axis.minimum, 3):
+            raise ValueError('Motor travel settings changed; verified bounds and profiled-stop software limits are required.')
+        minimum_velocity, acceleration, maximum_velocity = values['velocity']
+        if not (minimum_velocity == 0 and 0 < acceleration <= reference.max_acceleration_native
+                and 0 < maximum_velocity <= reference.max_velocity_native):
+            raise ValueError('Motor velocity or acceleration exceeds the commissioned limit.')
+        if values['backlash'] != (reference.backlash_steps,):
+            raise ValueError('Motor backlash settings changed; no move sent.')
+        if not axis.minimum + reference.backlash_steps <= target <= axis.maximum - reference.backlash_steps:
+            raise ValueError('Motor target lacks clearance for backlash compensation.')
 
     def set_voltage(self, axis_id, voltage_v):
         """Validate a writable voltage axis, absolute bounds, increment size, enabled open-

@@ -232,6 +232,30 @@
           "minimum": 0.0,
           "title": "Manual Voltage Settle S",
           "type": "number"
+        },
+        "motor_reference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MotorReference"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "nominal_steps_per_um": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nominal Steps Per Um"
         }
       },
       "required": [
@@ -295,6 +319,83 @@
         "serial"
       ],
       "title": "ControllerConfig",
+      "type": "object"
+    },
+    "MotorReference": {
+      "additionalProperties": false,
+      "description": "Recorded native settings required before a referenced screw motor can move.",
+      "properties": {
+        "home_direction": {
+          "enum": [
+            1,
+            2
+          ],
+          "title": "Home Direction",
+          "type": "integer"
+        },
+        "home_limit_switch": {
+          "enum": [
+            1,
+            4
+          ],
+          "title": "Home Limit Switch",
+          "type": "integer"
+        },
+        "home_offset_steps": {
+          "maximum": 2147483647,
+          "minimum": -2147483648,
+          "title": "Home Offset Steps",
+          "type": "integer"
+        },
+        "cw_hard_limit": {
+          "maximum": 6,
+          "minimum": 1,
+          "title": "Cw Hard Limit",
+          "type": "integer"
+        },
+        "ccw_hard_limit": {
+          "maximum": 6,
+          "minimum": 1,
+          "title": "Ccw Hard Limit",
+          "type": "integer"
+        },
+        "backlash_steps": {
+          "maximum": 2147483647,
+          "minimum": 0,
+          "title": "Backlash Steps",
+          "type": "integer"
+        },
+        "max_velocity_native": {
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647,
+          "title": "Max Velocity Native",
+          "type": "integer"
+        },
+        "max_acceleration_native": {
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647,
+          "title": "Max Acceleration Native",
+          "type": "integer"
+        },
+        "max_home_velocity_native": {
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647,
+          "title": "Max Home Velocity Native",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "home_direction",
+        "home_limit_switch",
+        "home_offset_steps",
+        "cw_hard_limit",
+        "ccw_hard_limit",
+        "backlash_steps",
+        "max_velocity_native",
+        "max_acceleration_native",
+        "max_home_velocity_native"
+      ],
+      "title": "MotorReference",
       "type": "object"
     }
   },

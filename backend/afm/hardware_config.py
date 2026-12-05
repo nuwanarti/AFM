@@ -33,6 +33,19 @@ class ControllerConfig(HardwareModel):
         return self
 
 
+class MotorReference(HardwareModel):
+    """Recorded native settings required before a referenced screw motor can move."""
+    home_direction: Literal[1, 2]
+    home_limit_switch: Literal[1, 4]
+    home_offset_steps: int = Field(strict=True, ge=-2147483648, le=2147483647)
+    cw_hard_limit: int = Field(strict=True, ge=1, le=6)
+    ccw_hard_limit: int = Field(strict=True, ge=1, le=6)
+    backlash_steps: int = Field(strict=True, ge=0, le=2147483647)
+    max_velocity_native: int = Field(strict=True, gt=0, le=2147483647)
+    max_acceleration_native: int = Field(strict=True, gt=0, le=2147483647)
+    max_home_velocity_native: int = Field(strict=True, gt=0, le=2147483647)
+
+
 class AxisConfig(HardwareModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
     controller: str
@@ -45,6 +58,8 @@ class AxisConfig(HardwareModel):
     write_lock_reason: str | None = Field(default=None, min_length=1, max_length=400)
     manual_voltage_readback_tolerance_v: float | None = Field(default=None, gt=0, le=0.1)
     manual_voltage_settle_s: float = Field(default=0, ge=0, le=2)
+    motor_reference: MotorReference | None = None
+    nominal_steps_per_um: float | None = Field(default=None, gt=0)
 
     @model_validator(mode="after")
     def valid_bounds(self):
@@ -62,6 +77,10 @@ class AxisConfig(HardwareModel):
             raise ValueError("Step limits and increments must be whole numbers.")
         if self.unit == "V" and not (0 <= self.minimum < self.maximum <= 150):
             raise ValueError("Piezo voltage limits must be within 0 to 150 V.")
+        if self.unit != "steps" and (self.motor_reference is not None or self.nominal_steps_per_um is not None):
+            raise ValueError("Motor reference and nominal step scale apply only to step axes.")
+        if self.motor_reference and self.maximum - self.minimum <= 2 * self.motor_reference.backlash_steps:
+            raise ValueError("Motor envelope must leave clearance for backlash compensation.")
         return self
 
 
@@ -92,6 +111,10 @@ class HardwareProfile(HardwareModel):
             expected = "V" if controller.driver == "KinesisPiezoController" else "steps"
             if controller.driver == "KinesisQuadDetector" or axis.unit != expected:
                 raise ValueError(f"Axis {axis.id}: use {expected} for {controller.driver}; a detector is not an axis.")
+            if controller.driver == "KinesisMotor" and axis.writable and axis.motor_reference is None:
+                raise ValueError("Writable KinesisMotor axes require a commissioned motor_reference.")
+            if controller.driver != "KinesisMotor" and axis.motor_reference is not None:
+                raise ValueError("motor_reference applies only to KinesisMotor screw axes.")
             key = (axis.controller, axis.channel)
             if key in seen:
                 raise ValueError("A controller channel can belong to only one logical axis.")

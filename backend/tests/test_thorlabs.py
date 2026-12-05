@@ -24,7 +24,10 @@ PROFILE = {
         {'id':'detector', 'driver':'KinesisQuadDetector', 'serial':'89000001', 'detector_writes':True},
     ],
     'axes': [
-        {'id':'coarse_z', 'controller':'coarse', 'unit':'steps', 'minimum':-100, 'maximum':100, 'max_increment':10, 'writable':True},
+        {'id':'coarse_z', 'controller':'coarse', 'unit':'steps', 'minimum':-100, 'maximum':100, 'max_increment':10, 'writable':True,
+         'motor_reference':{'home_direction':2,'home_limit_switch':1,'home_offset_steps':0,
+             'cw_hard_limit':2,'ccw_hard_limit':1,'backlash_steps':0,
+             'max_velocity_native':100,'max_acceleration_native':100,'max_home_velocity_native':100}},
         {'id':'intermediate_z', 'controller':'inertial', 'channel':2, 'unit':'steps', 'minimum':-100, 'maximum':100, 'max_increment':5, 'writable':True},
         {'id':'fine_x', 'controller':'fine', 'channel':1, 'unit':'V', 'minimum':0, 'maximum':20, 'max_increment':1, 'writable':True},
         {'id':'fine_z', 'controller':'fine', 'channel':3, 'unit':'V', 'minimum':0, 'maximum':20, 'max_increment':1, 'writable':False},
@@ -36,8 +39,15 @@ PROFILE = {
 class FakeDevice:
     _invert_xdiff = True
 
-    def query(self, command, subtype):
+    def query(self, command, subtype, dest=None):
         """Return a raw Quad_Readings payload without implementing a physical transport."""
+        if self.kind == 'KinesisMotor':
+            self.motor_queries.append((command, subtype, dest))
+            channel = 1 if self.kwargs.get('is_rack_system') else dest[1]
+            assert subtype == channel
+            formats = {0x0441:'HHii',0x0424:'HHiiH',0x0414:'iii',0x043B:'i'}
+            return SimpleNamespace(messageID=command+1,
+                data=struct.pack('<H'+formats[command],channel,*self.motor_parameters[command]))
         assert (command, subtype) == (0x0871, 3)
         values = self.get_readings()
         def signed(value):
@@ -55,6 +65,11 @@ class FakeDevice:
         self.calls, self.closed = [], False
         self.positions = {1:0, 2:0, 3:0}
         self.status = ['enabled']
+        if kind == 'KinesisMotor':
+            self.status.append('homed')
+        self.motor_queries = []
+        self.motor_parameters = {0x0441:(2,1,100,0),0x0424:(2,1,100,-100,3),
+                                 0x0414:(0,100,100),0x043B:(0,)}
         self.fail_read = False
         self.fail_wait = False
         self.sources = ['software']

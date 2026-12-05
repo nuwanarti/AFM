@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Cable, RefreshCw, ShieldCheck } from 'lucide-react';
 import { api } from './api';
+import { motorSteps, stepMoveBounds } from './motorControl';
 import './hardware.css';
 
-type Axis = {id: string; controller:string; channel:number; unit: 'steps' | 'V'; minimum: number; maximum: number; max_increment: number; writable: boolean; write_lock_reason?:string|null; manual_voltage_readback_tolerance_v?:number|null; manual_voltage_settle_s?:number};
+type Axis = {id: string; controller:string; channel:number; unit: 'steps' | 'V'; minimum: number; maximum: number; max_increment: number; writable: boolean; write_lock_reason?:string|null; manual_voltage_readback_tolerance_v?:number|null; manual_voltage_settle_s?:number;nominal_steps_per_um?:number|null;motor_reference?:{backlash_steps:number}|null};
 type VoltageAttempt = {axis:string;requested_voltage_v:number;before_voltage_v:number;reported_voltage_v:number|null;difference_v:number|null;tolerance_v?:number;outcome:string;detail:string|null};
 type HardwareStatus = {library: string; library_version: string | null; enabled: boolean; configured: boolean; connected: boolean; fault: string | null; scan_active: boolean; hardware_scanning_available:boolean; manual_voltage_limit_v:number; last_voltage_attempt?:VoltageAttempt|null; controllers:{id:string;serial:string;driver:string}[]; axes: Axis[]; events: string[]};
 type Readings = {source: string; axes: {id: string; value: number; unit: string; readback_kind: string; status: string[]; selected_voltage_range_v?:number;voltage_source?:string[]}[]; detectors: Record<string, {signals_v: Record<string, number>; mode: string; pid: Record<string, number>}>};
@@ -14,10 +15,15 @@ function PhysicalAxisCommands({status,readings,pending,command}:{status:Hardware
   const axis=status.axes.find(a=>a.id===selected)??status.axes[0];
   if(!axis)return <div className="hardware-results"><h3>Motor and scanner channels</h3><p>No channels are mapped. Confirm the actuator models, controller serials and native limits before loading a writable profile. Strain-gauge readers and the optical detector are sensors, not positioning motors.</p></div>;
   const controller=status.controllers.find(c=>c.id===axis.controller),reading=readings?.axes.find(a=>a.id===axis.id);
-  const voltage=axis.unit==='V',maximum=voltage?Math.min(axis.maximum,status.manual_voltage_limit_v):axis.max_increment;
-  const minimum=voltage?axis.minimum:-axis.max_increment;
-  const reason=!status.connected?'Connect controllers and read signals first.':status.fault?'Resolve the reported communication fault before moving.':status.scan_active?'A physical acquisition owns the controllers.':!axis.writable?(axis.write_lock_reason||'Read-only channel: its actuator mapping, travel limits and probe clearance must be verified before writes are enabled.'):!reading?'Read signals before sending a command.':'';
-  const numeric=Number(value),valid=value.trim()!==''&&Number.isFinite(numeric)&&numeric>=minimum&&numeric<=maximum&&(!voltage?Number.isInteger(numeric):!!reading&&Math.abs(numeric-reading.value)<=axis.max_increment+1e-10);
+  const voltage=axis.unit==='V',scale=!voltage?axis.nominal_steps_per_um:null,displayScale=scale??1;
+  const bounds=stepMoveBounds(axis,reading?.value??0);
+  const maximum=voltage?Math.min(axis.maximum,status.manual_voltage_limit_v):bounds.maximum/displayScale;
+  const minimum=voltage?axis.minimum:bounds.minimum/displayScale;
+  const unit=voltage?'V':scale?'µm':'steps';
+  const referenceMissing=controller?.driver==='KinesisMotor'&&(!axis.motor_reference||!reading?.status.includes('homed')||!reading.status.includes('enabled'));
+  const reason=!status.connected?'Connect controllers and read signals first.':status.fault?'Resolve the reported communication fault before moving.':status.scan_active?'A physical acquisition owns the controllers.':!axis.writable?(axis.write_lock_reason||'Read-only channel: its actuator mapping, travel limits and probe clearance must be verified before writes are enabled.'):!reading?'Read signals before sending a command.':referenceMissing?'Screw motor must be enabled and homed with its commissioned reference.':'';
+  const numeric=Number(value),native=voltage?numeric:motorSteps(numeric,scale);
+  const valid=value.trim()!==''&&Number.isFinite(native)&&numeric>=minimum&&numeric<=maximum&&(!voltage?native!==0&&native>=bounds.minimum&&native<=bounds.maximum:!!reading&&Math.abs(numeric-reading.value)<=axis.max_increment+1e-10);
   const nextMinimum=reading?Math.max(minimum,reading.value-axis.max_increment):minimum;
   const nextMaximum=reading?Math.min(maximum,reading.value+axis.max_increment):maximum;
   /** Fill a bounded target relative to the latest controller readback; sending remains explicit. */
@@ -25,20 +31,28 @@ function PhysicalAxisCommands({status,readings,pending,command}:{status:Hardware
     if(reason||pending||!reading)return;
     setValue(Math.max(minimum,Math.min(maximum,reading.value+direction*axis.max_increment)).toFixed(12));
   }
+  /** Fill one signed screw increment; only the separate Move button sends it. */
+  function prepareMotor(direction:number) {
+    if(reason||pending)return;
+    setValue(String((direction<0?bounds.minimum:bounds.maximum)/displayScale));
+  }
   /** Submit once; only a successful command triggers fresh physical readbacks. Never retry a failed write. */
   async function submit(event:React.FormEvent) {
     event.preventDefault();
     if(reason||pending||!valid)return;
-    const success=await command(`axes/${axis.id}/${voltage?'voltage':'move'}`,voltage?{voltage_v:numeric}:{distance_steps:numeric});
-    if(success)await command('readings');
+    const success=await command(`axes/${axis.id}/${voltage?'voltage':'move'}`,voltage?{voltage_v:native}:{distance_steps:native});
+    if(success){if(!voltage)setValue('');await command('readings');}
   }
   return <div className="hardware-results physical-axis-control"><h3>Move a motor or scanner</h3>
-    <label className="field"><span>Physical channel</span><select aria-label="Physical motor or scanner" value={axis.id} disabled={pending||status.scan_active} onChange={e=>{setSelected(e.target.value);setValue('');}}>{status.axes.map(a=><option key={a.id} value={a.id}>{a.id} · {a.unit==='V'?'Piezo / scanner':'Step motor'} · channel {a.channel}</option>)}</select></label>
+    <label className="field"><span>Physical channel</span><select aria-label="Physical motor or scanner" value={axis.id} disabled={pending||status.scan_active} onChange={e=>{setSelected(e.target.value);setValue('');}}>{status.axes.map(a=><option key={a.id} value={a.id}>{a.id.replaceAll('_',' ')} · {a.unit==='V'?'Piezo / scanner':'Screw / step motor'} · channel {a.channel}</option>)}</select></label>
     <div className="physical-axis-facts"><div><span>Controller</span><strong>{controller?.serial??'—'} · {controller?.driver.replace('Kinesis','')??'—'}</strong></div><div><span>Current readback</span><strong>{reading?`${reading.value.toFixed(voltage?3:0)} ${axis.unit}`:'Read signals'}</strong></div><div><span>Maximum change per command</span><strong>{axis.max_increment} {axis.unit}</strong></div></div>
     {voltage&&<p>Manual command envelope: {minimum}–{maximum} V. Selected controller range: {reading?.selected_voltage_range_v??'—'} V. Input source: {reading?.voltage_source?.join(' + ')??'Read signals'}. Command voltage is not a measured displacement.</p>}
     {voltage&&axis.manual_voltage_readback_tolerance_v!=null&&<p>Manual verification waits {axis.manual_voltage_settle_s??0} s, then compares the controller reply within ±{axis.manual_voltage_readback_tolerance_v} V. This is a commissioned monitor tolerance for the displayed target range, not an independent voltage calibration.</p>}
     {!voltage&&<p>Commands use signed integer controller steps. Their distance and direction depend on the verified actuator calibration.</p>}
-    <form className="hardware-axis" onSubmit={submit}><label className="field"><span>{voltage?'Requested absolute voltage (V)':'Relative motor steps'}</span><input aria-label="Physical command value" type="number" required step={voltage?'any':1} min={minimum} max={maximum} value={value} disabled={!!reason||pending} onChange={e=>setValue(e.target.value)}/></label><button className="button primary" disabled={!!reason||pending||!valid}>{voltage?'Set voltage':'Move by steps'}</button></form>
+    {!voltage&&scale&&<p>Nominal position: {reading?(reading.value/scale).toFixed(3):'—'} µm. Maximum move: {(axis.max_increment/scale).toFixed(3)} µm. Distances use the actuator's nominal step scale and have not been independently calibrated.</p>}
+    {!voltage&&axis.motor_reference&&<p>Every move checks homing, travel bounds, speed and backlash settings. The target keeps {axis.motor_reference.backlash_steps/displayScale} {unit} clearance from each travel boundary. Turning a rear knob manually invalidates the position reference; re-reference before further commands.</p>}
+    <form className="hardware-axis" onSubmit={submit}><label className="field"><span>{voltage?'Requested absolute voltage (V)':`Relative motor move (${unit}${scale?', nominal':''})`}</span><input aria-label="Physical command value" type="number" required step={voltage||scale?'any':1} min={minimum} max={maximum} value={value} disabled={!!reason||pending} onChange={e=>setValue(e.target.value)}/></label><button className="button primary" disabled={!!reason||pending||!valid}>{voltage?'Set voltage':'Move motor'}</button></form>
+    {!voltage&&reading&&<><div className="physical-targets"><button className="button secondary" disabled={!!reason||pending||minimum>=0||minimum>maximum} onClick={()=>prepareMotor(-1)}>Prepare −{axis.max_increment/displayScale} {unit}</button><button className="button secondary" disabled={!!reason||pending||maximum<=0||minimum>maximum} onClick={()=>prepareMotor(1)}>Prepare +{axis.max_increment/displayScale} {unit}</button></div><p>Allowed relative move: {minimum.toFixed(3)} to {maximum.toFixed(3)} {unit}. Prepare fills the field; press Move motor to apply it.{valid?` This sends ${native} controller steps.`:''}</p></>}
     {voltage&&reading&&<><div className="physical-targets"><button className="button secondary" disabled={!!reason||pending||reading.value<=minimum} onClick={()=>prepareVoltage(-1)}>Prepare −{axis.max_increment} V</button><button className="button secondary" disabled={!!reason||pending||reading.value>=maximum} onClick={()=>prepareVoltage(1)}>Prepare +{axis.max_increment} V</button></div><p>Next target: {nextMinimum.toFixed(4)}–{nextMaximum.toFixed(4)} V from the latest readback. Prepare fills the field; press Set voltage to apply it. Controller readbacks may be quantized, so use the latest value for each change.</p>{value.trim()!==''&&!valid&&!reason&&<p role="status">Enter a finite target within this interval, then press Set voltage.</p>}</>}
     {reason&&<p className="physical-readonly" role="status">{reason}</p>}
     <p>Commands leave the controller’s range, input source, enable state and feedback mode unchanged. Motor stop is a best-effort request; piezo voltage is held.</p>
