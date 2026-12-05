@@ -18,7 +18,21 @@ function loadSource(filename) {
 }
 const {alignerPoint, alignerVoltage} = loadSource('alignerData.ts');
 const {PositionAligner} = loadSource('PositionAligner.tsx');
+const {StrainGaugePanel} = loadSource('StrainGaugePanel.tsx');
 const reading = {mode: 'monitor', signals_v: {xdiff: .05, ydiff: -.05, sum: .021, xpos: -9, ypos: 9}};
+
+test('strain sensor shows signed measured units and reference state without replacing missing data', () => {
+  const props = {controller:{id:'strain_x',serial:'test',sensor_axis:'x',sensor_zero_writes:true},
+    readAt:Date.now(),live:true,blocked:false,zeroReady:false,command:async()=>true};
+  const result = renderToStaticMarkup(React.createElement(StrainGaugePanel, {...props,reading:{axis:'x',position_um:-.0012,full_scale_um:20,mode:'position',zeroed:true,zeroing:false,valid:true,raw_counts:-2,status_bits:'0x10'}}));
+  assert.match(result, /-0\.0012/);
+  assert.match(result, /-1\.2 nm/);
+  assert.match(result, /Z · Zeroed/);
+  assert.match(result, /Existing zero reference preserved/);
+  const empty = renderToStaticMarkup(React.createElement(StrainGaugePanel, props));
+  assert.doesNotMatch(empty, /0\.0000/);
+  assert.match(empty, /Position not referenced\/available/);
+});
 
 test('grid uses signed detector differences, independent of position-demand outputs', () => {
   assert.deepEqual(alignerPoint(reading.signals_v, .1), {x: .5, y: -.5, clipped: false});

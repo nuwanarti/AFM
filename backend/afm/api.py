@@ -1,5 +1,5 @@
 """Local API with simulated acquisition and an explicitly enabled PyLabLib gateway."""
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 import asyncio
 import os
@@ -18,6 +18,7 @@ from .hardware_microscope import HardwareMicroscope
 from .physics import surface_at
 from .storage import RunStore
 from .web_access import external_origin as validate_external_origin
+from .camera import configured_camera
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,7 @@ def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, 
         hardware_profile = HardwareProfile.model_validate_json(Path(profile_path).read_text(encoding="utf-8-sig"))
         hardware_enabled = True
     communication = hardware or ThorlabsCommunication(hardware_profile, enabled=hardware_enabled)
+    camera = configured_camera()
 
     @asynccontextmanager
     async def lifespan(application):
@@ -45,6 +47,8 @@ def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, 
         """
         yield
         application.state.manager.shutdown()
+        with suppress(OSError):
+            camera.stop()
         communication.disconnect()
 
     trusted_origin, trusted_hostname = validate_external_origin(external_origin or os.environ.get('AFM_EXTERNAL_ORIGIN'))
@@ -66,6 +70,8 @@ def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, 
         disable caching for API responses so live state is not stale.
         """
         origin = request.headers.get("origin")
+        if request.url.path == '/api/camera/frame.jpg' and request.headers.get('sec-fetch-site') == 'cross-site':
+            return JSONResponse({'detail': 'Camera preview must be viewed within the application.'}, status_code=403)
         if request.method not in {"GET", "HEAD", "OPTIONS"} and origin:
             allowed = {f"http://{request.headers.get('host')}", "http://127.0.0.1:5173", "http://localhost:5173"}
             if trusted_origin:
@@ -112,6 +118,27 @@ def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, 
         searching USB or moving an axis.
         """
         return communication.status()
+
+    @application.get('/api/camera/status')
+    def camera_status():
+        """Expose S-EYE preview configuration and freshness without starting capture."""
+        return camera.status()
+
+    @application.post('/api/camera/start')
+    def camera_start():
+        """Request the configured lab window preview; camera and stage settings remain unchanged."""
+        return camera.start()
+
+    @application.post('/api/camera/stop')
+    def camera_stop():
+        """Stop renewing the preview without closing S-EYE or the physical camera."""
+        return camera.stop()
+
+    @application.get('/api/camera/frame.jpg')
+    def camera_frame():
+        """Return a recent S-EYE JPEG; stale or unavailable images produce an explicit error."""
+        jpeg, captured = camera.frame()
+        return Response(jpeg, media_type='image/jpeg', headers={'Cache-Control': 'no-store', 'X-Capture-Time': str(captured)})
 
     @application.post("/api/hardware/discover")
     def hardware_discover():
@@ -171,6 +198,11 @@ def create_app(data_dir=None, *, hardware_profile=None, hardware_enabled=False, 
         hardware profile permits detector writes.
         """
         return communication.configure_detector(controller_id, pid=command.model_dump())
+
+    @application.post('/api/hardware/sensors/{controller_id}/zero')
+    def hardware_sensor_zero(controller_id: str):
+        """Explicitly zero one commissioned sensor; the gateway verifies stationary zero-drive conditions."""
+        return communication.zero_strain_gauge(controller_id)
 
     @application.post("/api/hardware/detectors/{controller_id}/mode")
     def hardware_mode(controller_id: str, command: DetectorMode):

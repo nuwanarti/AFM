@@ -138,7 +138,7 @@ class ThorlabsCommunication:
             opened = {}
             try:
                 for config in self.profile.controllers:
-                    constructor = getattr(library, config.driver)
+                    constructor = getattr(library, 'BasicKinesisDevice' if config.driver == 'KSG101' else config.driver)
                     if config.driver == "KinesisQuadDetector":
                         device = constructor(config.serial)  # no is_rack_system keyword in PyLabLib
                     else:
@@ -153,7 +153,9 @@ class ThorlabsCommunication:
                         if not set(config.channels).issubset(device.get_all_channels()):
                             raise InstrumentFault(f"{config.id}: configured channel is not supported.")
                     # Read identity only. No enable, home, PID, loop mode or output changes.
-                    device.get_device_info()
+                    info = device.get_device_info()
+                    if config.driver == 'KSG101' and (str(info.serial_no) != config.serial or info.model_no.upper().strip() != 'KSG101'):
+                        raise InstrumentFault('Strain-gauge controller identity does not match the mapped KSG101.')
                 self._devices = opened
                 self._fault = None
                 self._events.append("Connected through PyLabLib; no motion or control mode changes requested.")
@@ -245,8 +247,11 @@ class ThorlabsCommunication:
             try:
                 configs = {c.id: c for c in self.profile.controllers}
                 axes = [self._read_axis(a, configs[a.controller], self._devices[a.controller]) for a in self.profile.axes]
-                detectors = {}
+                detectors, strain_gauges = {}, {}
                 for config in self.profile.controllers:
+                    if config.driver == 'KSG101':
+                        from .strain_gauge import read_strain_gauge
+                        strain_gauges[config.id] = {'axis': config.sensor_axis, **read_strain_gauge(self._devices[config.id])}
                     if config.driver == "KinesisQuadDetector":
                         device = self._devices[config.id]
                         from .commissioning import quad_readings
@@ -259,7 +264,7 @@ class ThorlabsCommunication:
                         detectors[config.id] = {**reading,
                                                 "mode": device.get_operation_mode(),
                                                 "pid": _record(device.get_pid_parameters())}
-                return {"source": "pylablib_hardware", "axes": axes, "detectors": detectors,
+                return {"source": "pylablib_hardware", "axes": axes, "detectors": detectors, 'strain_gauges': strain_gauges,
                         "sample_temperature_c": None, "physical_position_verified": False}
             except Exception as error:
                 self._fault = f"Read failed: {error}"
@@ -421,6 +426,46 @@ class ThorlabsCommunication:
                 if attempt and attempt["outcome"] == "sending":
                     attempt.update(outcome="failed", detail=str(error))
                 self._fault = f"{axis_id}: voltage communication failed; output unverified: {error}"
+                raise InstrumentFault(self._fault) from error
+
+    def zero_strain_gauge(self, controller_id):
+        """Zero one explicitly permitted sensor once, with stationary motors and all mapped piezos at zero/open loop.
+
+        Never change drive outputs or mode to satisfy this guard. Hold the shared I/O lock
+        until the zero flag is verified, or latch a fault on an uncertain command outcome.
+        """
+        from .strain_gauge import read_strain_gauge
+        with self._lock:
+            self._require_session()
+            config = next((c for c in self.profile.controllers if c.id == controller_id), None)
+            if config is None or config.driver != 'KSG101' or not config.sensor_zero_writes:
+                raise ValueError('Sensor zeroing is not enabled for this reader.')
+            configs = {c.id: c for c in self.profile.controllers}
+            for axis in self.profile.axes:
+                before = self._read_axis(axis, configs[axis.controller], self._devices[axis.controller])
+                if axis.unit == 'steps':
+                    self._guard_motion_status(before['status'])
+                elif (abs(before['value']) > .01 or 'closed_loop' in before['status']
+                      or set(before['voltage_source']) != {'software'}):
+                    raise ValueError('Sensor zeroing requires all mapped piezos at 0 V, open loop and software-only input.')
+            device = self._devices[controller_id]
+            before = read_strain_gauge(device)
+            if before['zeroed']:
+                raise ValueError('This sensor is already zeroed; its existing reference is preserved.')
+            if before['mode'] != 'position' or before['zeroing'] or before['full_scale_um'] <= 0:
+                raise ValueError('Sensor must be in position mode with a valid range and no zeroing in progress.')
+            try:
+                device.send_comm(0x0658, param1=1)
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    time.sleep(.5)
+                    result = read_strain_gauge(device)
+                    if result['valid']:
+                        self._events.append(f'{controller_id}: sensor reference zero verified; no drive change requested.')
+                        return self.read()
+                raise InstrumentFault('Sensor zero was not verified within 20 seconds; no retry sent.')
+            except Exception as error:
+                self._fault = f'{controller_id}: sensor zero outcome unverified; no retry sent: {error}'
                 raise InstrumentFault(self._fault) from error
 
     def configure_detector(self, controller_id, *, pid=None, mode=None):

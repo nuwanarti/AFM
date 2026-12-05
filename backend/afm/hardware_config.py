@@ -10,11 +10,14 @@ class HardwareModel(BaseModel):
 
 class ControllerConfig(HardwareModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
-    driver: Literal["KinesisMotor", "KinesisPiezoMotor", "KinesisPiezoController", "KinesisQuadDetector"]
+    driver: Literal["KinesisMotor", "KinesisPiezoMotor", "KinesisPiezoController", "KinesisQuadDetector", "KSG101"]
     serial: str = Field(pattern=r"^[0-9]{8}$")
     is_rack_system: bool = False
     channels: tuple[int, ...] = (1,)
     detector_writes: bool = False
+    sensor_axis: Literal['x', 'y', 'z'] | None = None
+    sensor_zero_writes: bool = False
+    paired_piezo_axis: str | None = None
 
     @model_validator(mode="after")
     def valid_controller(self):
@@ -30,6 +33,13 @@ class ControllerConfig(HardwareModel):
             raise ValueError("KinesisQuadDetector does not accept rack/channel constructor arguments.")
         if self.detector_writes and self.driver != "KinesisQuadDetector":
             raise ValueError("detector_writes applies only to a quadrant detector.")
+        if self.driver == 'KSG101':
+            if self.is_rack_system or self.channels != (1,) or self.sensor_axis is None:
+                raise ValueError('KSG101 requires a named sensor_axis and standalone channel 1.')
+            if self.sensor_zero_writes and not self.paired_piezo_axis:
+                raise ValueError('Sensor zeroing requires its verified paired piezo axis.')
+        elif self.sensor_axis is not None or self.sensor_zero_writes or self.paired_piezo_axis is not None:
+            raise ValueError('Sensor mapping and zero permission apply only to KSG101.')
         return self
 
 
@@ -104,12 +114,21 @@ class HardwareProfile(HardwareModel):
         if len({a.id for a in self.axes}) != len(self.axes):
             raise ValueError("Axis IDs must be unique.")
         seen = set()
+        sensors = [c.sensor_axis for c in self.controllers if c.driver == 'KSG101']
+        if len(set(sensors)) != len(sensors):
+            raise ValueError('Each strain-gauge sensor axis must have a unique mapping.')
+        by_axis = {a.id: a for a in self.axes}
+        for controller in self.controllers:
+            if controller.paired_piezo_axis is not None:
+                paired = by_axis.get(controller.paired_piezo_axis)
+                if paired is None or devices.get(paired.controller) is None or devices[paired.controller].driver != 'KinesisPiezoController':
+                    raise ValueError('Sensor pairing must reference an existing piezo voltage axis.')
         for axis in self.axes:
             controller = devices.get(axis.controller)
             if controller is None or axis.channel not in controller.channels:
                 raise ValueError(f"Axis {axis.id} references an unknown controller/channel.")
             expected = "V" if controller.driver == "KinesisPiezoController" else "steps"
-            if controller.driver == "KinesisQuadDetector" or axis.unit != expected:
+            if controller.driver in {"KinesisQuadDetector", "KSG101"} or axis.unit != expected:
                 raise ValueError(f"Axis {axis.id}: use {expected} for {controller.driver}; a detector is not an axis.")
             if controller.driver == "KinesisMotor" and axis.writable and axis.motor_reference is None:
                 raise ValueError("Writable KinesisMotor axes require a commissioned motor_reference.")

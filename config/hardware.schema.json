@@ -282,7 +282,8 @@
             "KinesisMotor",
             "KinesisPiezoMotor",
             "KinesisPiezoController",
-            "KinesisQuadDetector"
+            "KinesisQuadDetector",
+            "KSG101"
           ],
           "title": "Driver",
           "type": "string"
@@ -311,6 +312,40 @@
           "default": false,
           "title": "Detector Writes",
           "type": "boolean"
+        },
+        "sensor_axis": {
+          "anyOf": [
+            {
+              "enum": [
+                "x",
+                "y",
+                "z"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sensor Axis"
+        },
+        "sensor_zero_writes": {
+          "default": false,
+          "title": "Sensor Zero Writes",
+          "type": "boolean"
+        },
+        "paired_piezo_axis": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paired Piezo Axis"
         }
       },
       "required": [
